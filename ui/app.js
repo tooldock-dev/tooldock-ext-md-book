@@ -757,7 +757,12 @@ function onDocClick(e, doc) {
   const g = e.target.closest('[data-goto]');
   if (g) { e.preventDefault(); openPath(g.dataset.goto, { newTab: e.metaKey || e.ctrlKey }); return; }
   const img = e.target.closest('img[data-path]');
-  if (img) { e.preventDefault(); openPath(img.dataset.path, { newTab: true }); return; }
+  if (img && !e.target.closest('a')) {
+    e.preventDefault();
+    if (e.metaKey || e.ctrlKey) openPath(img.dataset.path, { newTab: true });
+    else openImagePopup(doc, img.dataset.path);
+    return;
+  }
   const a = e.target.closest('a');
   if (!a) return;
   e.preventDefault();
@@ -766,6 +771,10 @@ function onDocClick(e, doc) {
   if (a.dataset.anchor) { doc.goAnchor(resolveHref(doc.rel, href).hash); return; }
   if (a.dataset.href) {
     const r = resolveHref(doc.rel, a.dataset.href);
+    if (r.type === 'local' && C.fileKind(r.path) === 'image' && !(e.metaKey || e.ctrlKey) && st.fileSet.has(r.path)) {
+      openImagePopup(doc, r.path);
+      return;
+    }
     if (r.type === 'local') {
       const hash = r.hash || '';
       const page = /^page=(\d+)$/.exec(hash);
@@ -774,6 +783,194 @@ function onDocClick(e, doc) {
       openPath(r.path, { hash: page ? '' : hash, page: page ? Number(page[1]) : undefined, newTab: e.metaKey || e.ctrlKey, dir: r.dir, fromLink: from });
     } else if (r.type === 'outside') toast('這個連結不在書的資料夾內，不能開啟', 'warn');
   }
+}
+
+/* ───────────── 圖片彈出檢視 ───────────── */
+
+/** 文件中所有圖片（內嵌圖片與連到圖片的連結），依出現順序、不重複：[{ rel, el }] */
+function docImages(doc) {
+  const out = [];
+  const seen = new Set();
+  for (const el of doc.art.querySelectorAll('img[data-path], a[data-href]')) {
+    let rel = el.dataset.path;
+    if (!rel) {
+      const r = resolveHref(doc.rel, el.dataset.href);
+      if (r.type !== 'local' || C.fileKind(r.path) !== 'image' || !st.fileSet.has(r.path)) continue;
+      rel = r.path;
+    }
+    if (seen.has(rel)) continue;
+    seen.add(rel);
+    out.push({ rel, el });
+  }
+  return out;
+}
+
+const lb = {
+  list: [], i: 0, s: 1, x: 0, y: 0, fit: true, cache: new Map(), seq: 0,
+  get el() { return $('#lightbox'); },
+  get img() { return $('#lightbox img'); },
+  get stage() { return $('#lightbox .lb-stage'); },
+
+  open(list, i) {
+    this.list = list;
+    this.cache.clear();
+    this.el.hidden = false;
+    this.show(i);
+  },
+  close() {
+    if (this.el.hidden) return false;
+    this.el.hidden = true;
+    this.img.removeAttribute('src');
+    this.cache.clear();
+    return true;
+  },
+  isOpen() { return !this.el.hidden; },
+  async url(rel) {
+    if (!this.cache.has(rel)) this.cache.set(rel, td.invoke('asset.image', st.bookId, rel).then((r) => r.url));
+    return this.cache.get(rel);
+  },
+  async show(i) {
+    const n = this.list.length;
+    this.i = (i + n) % n;
+    const rel = this.list[this.i].rel;
+    const seq = ++this.seq;
+    $('#lightbox .lb-name').textContent = rel;
+    $('#lightbox .lb-name').title = rel;
+    $('#lightbox .lb-count').textContent = n > 1 ? `${this.i + 1} / ${n}` : '';
+    for (const b of $$('#lightbox .lb-nav')) b.hidden = n < 2;
+    const msg = $('#lightbox .lb-msg');
+    msg.textContent = '載入中…';
+    this.img.style.visibility = 'hidden';
+    try {
+      const url = await this.url(rel);
+      if (seq !== this.seq) return;
+      this.img.onload = () => {
+        if (seq !== this.seq) return;
+        msg.textContent = '';
+        this.fitView();
+        this.img.style.visibility = '';
+      };
+      this.img.src = url;
+    } catch (err) {
+      if (seq === this.seq) msg.textContent = errMsg(err);
+    }
+    // 先讀前後兩張
+    if (n > 1) { this.url(this.list[(this.i + 1) % n].rel).catch(() => {}); this.url(this.list[(this.i - 1 + n) % n].rel).catch(() => {}); }
+  },
+  apply() {
+    this.img.style.transform = `translate(${this.x}px, ${this.y}px) scale(${this.s})`;
+    this.img.classList.toggle('pixel', this.s >= 3);
+    $('#lightbox [data-lb="zoom"]').textContent = this.fit ? '實際大小' : '符合視窗';
+  },
+  /** 縮放到 s，(cx, cy) 這一點不動 */
+  zoomTo(s, cx, cy) {
+    const box = this.stage.getBoundingClientRect();
+    if (cx == null) { cx = box.width / 2; cy = box.height / 2; }
+    s = Math.max(0.02, Math.min(32, s));
+    this.x = cx - ((cx - this.x) * s) / this.s;
+    this.y = cy - ((cy - this.y) * s) / this.s;
+    this.s = s;
+    this.fit = false;
+    this.apply();
+  },
+  fitView() {
+    const box = this.stage.getBoundingClientRect();
+    const w = this.img.naturalWidth || 1;
+    const h = this.img.naturalHeight || 1;
+    this.s = Math.min(1, (box.width - 80) / w, (box.height - 40) / h);
+    this.x = (box.width - w * this.s) / 2;
+    this.y = (box.height - h * this.s) / 2;
+    this.fit = true;
+    this.apply();
+  },
+  actual() {
+    const box = this.stage.getBoundingClientRect();
+    this.zoomTo(1, box.width / 2, box.height / 2);
+  },
+  toggleZoom(cx, cy) { if (this.fit) this.zoomTo(1, cx, cy); else this.fitView(); },
+  onKey(e) {
+    const k = e.key;
+    if (k === 'Escape') this.close();
+    else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp') this.show(this.i - 1);
+    else if (k === 'ArrowRight' || k === 'ArrowDown' || k === 'PageDown' || k === ' ') this.show(this.i + 1);
+    else if (k === '0') this.fitView();
+    else if (k === '1') this.actual();
+    else if (k === '+' || k === '=') this.zoomTo(this.s * 1.25);
+    else if (k === '-') this.zoomTo(this.s / 1.25);
+    else return;
+    e.preventDefault();
+  },
+  bind() {
+    const el = this.el;
+    const stage = this.stage;
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-lb]');
+      if (!b) { if (e.target === stage) this.close(); return; }
+      const a = b.dataset.lb;
+      const rel = this.list[this.i] && this.list[this.i].rel;
+      if (a === 'close') this.close();
+      else if (a === 'prev') this.show(this.i - 1);
+      else if (a === 'next') this.show(this.i + 1);
+      else if (a === 'zoom') this.toggleZoom();
+      else if (a === 'tab') { this.close(); openPath(rel, { newTab: true }); }
+      else if (a === 'ext') td.invoke('file.openExternal', st.bookId, rel).catch(fail);
+    });
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = stage.getBoundingClientRect();
+      this.zoomTo(this.s * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025)), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    this.img.addEventListener('dblclick', (e) => {
+      const r = stage.getBoundingClientRect();
+      this.toggleZoom(e.clientX - r.left, e.clientY - r.top);
+    });
+    let drag = null;
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.target !== this.img || e.button !== 0) return;
+      e.preventDefault();
+      drag = { px: e.clientX, py: e.clientY, x: this.x, y: this.y, moved: false };
+      stage.setPointerCapture(e.pointerId);
+      stage.classList.add('drag');
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      this.x = drag.x + e.clientX - drag.px;
+      this.y = drag.y + e.clientY - drag.py;
+      drag.moved = true;
+      this.apply();
+    });
+    const end = () => { drag = null; stage.classList.remove('drag'); };
+    stage.addEventListener('pointerup', end);
+    stage.addEventListener('pointercancel', end);
+    window.addEventListener('resize', () => { if (this.isOpen() && this.fit) this.fitView(); });
+  },
+};
+
+/** 點到圖片或連到圖片的連結：彈出檢視，可以切換文件中的其他圖片 */
+function openImagePopup(doc, rel) {
+  const list = docImages(doc);
+  let i = list.findIndex((x) => x.rel === rel);
+  if (i < 0) { list.unshift({ rel }); i = 0; }
+  lb.open(list, i);
+}
+
+/* ───────────── 全螢幕查看 ───────────── */
+
+function setFull(on) {
+  const was = document.body.classList.contains('full');
+  if (on === undefined) on = !was;
+  if (on === was) return;
+  const d = activeDoc();
+  const keep = d && d.scrollState ? d.scrollState() : null;
+  document.body.classList.toggle('full', on);
+  $('#fullBtn').classList.toggle('on', on);
+  // 能進入系統全螢幕就一起進入（不支援時只隱藏側欄與工具列）
+  try {
+    if (on && !document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+    if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  } catch { /* 忽略 */ }
+  // 版面寬度改變，維持閱讀位置
+  if (keep && d.restoreScroll) requestAnimationFrame(() => d.restoreScroll(keep));
 }
 
 function bindSplitHandle(doc) {
@@ -1610,6 +1807,10 @@ function bindUi() {
   $('#tabs').addEventListener('auxclick', (e) => { const t = e.target.closest('.tab'); if (t && e.button === 1) closeTab(t.dataset.id); });
   $('#backBtn').onclick = () => goHistory(-1);
   $('#navBack').onclick = () => goHistory(-1);
+  $('#fullBtn').onclick = () => setFull();
+  $('#fullExit').onclick = () => setFull(false);
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('full')) setFull(false); });
+  lb.bind();
   $('#crumbs').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-crumb]');
     if (!b) return;
@@ -1722,7 +1923,9 @@ async function writeSummary() {
 }
 
 function onKey(e) {
+  if (lb.isOpen()) { lb.onKey(e); return; }
   const mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'F11' || (e.key.toLowerCase() === 'f' && e.metaKey && e.ctrlKey)) { e.preventDefault(); setFull(); return; }
   const inEditor = !!(e.target.closest && e.target.closest('.cm-editor'));
   if (e.altKey && !mod && !inEditor && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) {
     e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); return;
@@ -1733,6 +1936,7 @@ function onKey(e) {
     if (!$('#findBar').hidden) { closeFind(); e.preventDefault(); return; }
     $('#ctxMenu').hidden = true;
     $('#bookMenu').hidden = true;
+    if (document.body.classList.contains('full') && !inEditor) { e.preventDefault(); setFull(false); }
     return;
   }
   if (!mod || e.altKey) return;

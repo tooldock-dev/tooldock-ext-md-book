@@ -61,6 +61,7 @@
           <button data-mode="split" title="分割（⌘\）">分割</button>
           <button data-mode="edit" title="編輯（⌘E）">編輯</button>
         </div>
+        <button class="ib" id="fullBtn" title="全螢幕查看（⌃⌘F，Esc 離開）">⛶</button>
       </div>
       <div id="mdTools" hidden>
         <button class="ib" data-act="bold" title="粗體（⌘B）"><b>B</b></button>
@@ -111,6 +112,22 @@
       </div>
       <div id="status"><span id="stLeft"></span><span class="sp"></span><span id="stRight"></span></div>
     </main>
+  </div>
+
+  <button id="fullExit" title="離開全螢幕（Esc）">✕ 離開全螢幕</button>
+
+  <div id="lightbox" hidden>
+    <div class="lb-bar">
+      <span class="lb-name"></span><span class="lb-count faint"></span><span class="sp"></span>
+      <button class="ghost sm" data-lb="zoom" title="符合視窗／實際大小（0、1，雙擊圖片）">實際大小</button>
+      <button class="ghost sm" data-lb="tab" title="在分頁中開啟">在分頁開啟</button>
+      <button class="ghost sm" data-lb="ext">用預設應用程式開啟</button>
+      <button class="ib lb-close" data-lb="close" title="關閉（Esc）">✕</button>
+    </div>
+    <div class="lb-stage"><img alt="" draggable="false"><div class="lb-msg"></div></div>
+    <button class="lb-nav prev" data-lb="prev" title="上一張（←）">‹</button>
+    <button class="lb-nav next" data-lb="next" title="下一張（→）">›</button>
+    <div class="lb-hint faint">滾輪縮放 · 拖曳移動 · ← → 切換 · Esc 關閉</div>
   </div>
 
   <div id="quickOpen" class="overlay" hidden>

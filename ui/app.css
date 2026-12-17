@@ -243,3 +243,34 @@ mark.find-hit.cur { background: var(--hit-cur); }
 /* 跳到的標題、返回時剛才點的連結：閃一下 */
 .md-doc .flash { animation: flash 1.8s ease-out 1; border-radius: 3px; }
 @keyframes flash { 0%, 35% { background: color-mix(in srgb, var(--accent) 35%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); } 100% { background: transparent; box-shadow: none; } }
+
+/* 全螢幕查看：隱藏側欄、分頁列、狀態列，只留位置列與內容 */
+#fullExit { display: none; }
+body.full #app { grid-template-columns: 1fr; }
+body.full #side, body.full #topBar, body.full #status, body.full .resize-h { display: none; }
+body.full #fullExit { display: block; position: fixed; top: 6px; right: 10px; z-index: 50; padding: 3px 10px; font: 12px var(--font); color: var(--fg-muted); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 999px; cursor: pointer; opacity: .35; transition: opacity .2s; }
+body.full #fullExit:hover { opacity: 1; color: var(--fg); }
+body.full #navBar { padding-right: 120px; }
+#fullBtn { margin-left: 4px; }
+
+/* 圖片彈出檢視 */
+#lightbox { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; background: rgba(0, 0, 0, .88); color: #eee; }
+#lightbox[hidden] { display: none; }
+.lb-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px; background: rgba(0, 0, 0, .4); }
+.lb-bar .lb-count { white-space: nowrap; }
+.lb-bar .lb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lb-bar .faint { color: #aaa; }
+.lb-bar button.ghost { color: #ddd; }
+.lb-bar .lb-close { color: #eee; font-size: 14px; }
+.lb-stage { position: relative; flex: 1; overflow: hidden; cursor: grab; }
+.lb-stage.drag { cursor: grabbing; }
+.lb-stage img { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; user-select: none; image-rendering: auto; box-shadow: 0 4px 30px rgba(0, 0, 0, .5); background: repeating-conic-gradient(#3a3a3a 0 25%, #2c2c2c 0 50%) 0 0 / 16px 16px; }
+.lb-stage img.pixel { image-rendering: pixelated; }
+.lb-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #ccc; pointer-events: none; }
+.lb-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 64px; border: 0; border-radius: 6px; font-size: 34px; line-height: 1; color: #fff; background: rgba(255, 255, 255, .08); cursor: pointer; }
+.lb-nav:hover { background: rgba(255, 255, 255, .2); }
+.lb-nav.prev { left: 12px; }
+.lb-nav.next { right: 12px; }
+.lb-nav[hidden] { display: none; }
+.lb-hint { position: absolute; bottom: 8px; left: 0; right: 0; text-align: center; font-size: 11px; color: #999; pointer-events: none; }
+.md-doc img[data-path] { cursor: zoom-in; }
