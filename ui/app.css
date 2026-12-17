@@ -118,7 +118,23 @@ button.sm { min-height: 22px; padding: 0 8px; font-size: 12px; }
 #findInput { width: 260px; min-height: 24px; }
 #findCount { min-width: 60px; font-size: 12px; text-align: center; }
 
-#stage { position: relative; flex: 1; min-height: 0; background: var(--bg); }
+#panes { flex: 1; min-height: 0; display: flex; }
+#panes.split #stage { min-width: 35%; }
+#panes.split #pane2 { min-width: 20%; }
+#stage { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; background: var(--bg); }
+/* 分割畫面：右側窗格 */
+#paneHandle { flex: none; width: 5px; cursor: col-resize; background: var(--border); }
+#paneHandle:hover, #paneHandle.drag { background: var(--accent); }
+#pane2 { position: relative; flex: 0 1 var(--p2w, 50%); min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+#pane2[hidden], #paneHandle[hidden] { display: none; }
+.p2-bar { display: flex; align-items: center; gap: 2px; height: 30px; flex: none; padding: 0 6px; font-size: 12px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
+.p2-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: var(--fg-muted); }
+.p2-title b { color: var(--fg-strong); font-weight: 600; }
+.p2-bar .on { background: var(--bg-active); color: var(--fg-strong); }
+.p2-body { position: relative; flex: 1; min-height: 0; }
+.p2-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; text-align: center; }
+/* 目前操作中的窗格：檔案樹、摘要、快速開啟會開到這一邊 */
+#panes.split #stage.focus::after, #pane2.focus::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); z-index: 5; pointer-events: none; }
 #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; }
 #empty .big { font-size: 48px; }
 #empty .keys { font-size: 12px; }
@@ -274,3 +290,16 @@ body.full #navBar { padding-right: 120px; }
 .lb-nav[hidden] { display: none; }
 .lb-hint { position: absolute; bottom: 8px; left: 0; right: 0; text-align: center; font-size: 11px; color: #999; pointer-events: none; }
 .md-doc img[data-path] { cursor: zoom-in; }
+
+/* 純文字檔 */
+.text-view { display: flex; flex-direction: column; }
+.text-scroll { flex: 1; overflow: auto; background: var(--bg); }
+.text-body { display: flex; min-width: max-content; font: 12.5px/1.55 var(--mono); }
+.text-body pre { margin: 0; padding: 10px 0; font: inherit; background: none; border: 0; }
+.text-body .gutter { flex: none; padding: 10px 10px 10px 14px; text-align: right; color: var(--fg-faint); user-select: none; border-right: 1px solid var(--border); position: sticky; left: 0; background: var(--bg); }
+.text-body .text-src { padding-left: 14px; padding-right: 24px; }
+.text-body code { font: inherit; background: none; padding: 0; white-space: pre; }
+.text-view.wrap .text-body { min-width: 0; }
+.text-view.wrap .gutter { display: none; }
+.text-view.wrap .text-src { flex: 1; min-width: 0; }
+.text-view.wrap code { white-space: pre-wrap; word-break: break-all; }

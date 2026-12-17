@@ -26,9 +26,9 @@ function pool(limit) {
 
 /**
  * 回傳 { files: Map<rel, { kind, mtimeMs, size }>, truncated, dirs }
- * kinds：要收錄的種類（預設 md、image、pdf）
+ * kinds：要收錄的種類（預設 md、image、pdf、text）
  */
-async function scanBook(root, ignorer, { maxFiles = 20000, kinds = ['md', 'image', 'pdf'] } = {}) {
+async function scanBook(root, ignorer, { maxFiles = 20000, kinds = ['md', 'image', 'pdf', 'text'] } = {}) {
   const files = new Map();
   let dirs = 0;
   let truncated = false;

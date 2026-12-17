@@ -717,6 +717,57 @@ class ImageDoc {
   destroy() { this.el.remove(); }
 }
 
+/** 純文字檔（log、XML、JSON、設定檔…）：唯讀顯示，行號、程式碼上色、自動換行切換 */
+class TextDoc {
+  constructor(tab, rel, data) {
+    this.tab = tab;
+    this.id = tab.id;
+    this.kind = 'text';
+    this.rel = rel;
+    this.bookId = st.bookId;
+    this.dirty = false;
+    this.el = document.createElement('div');
+    this.el.className = 'view text-view';
+    this.el.innerHTML = '<div class="img-bar"><span class="faint nm"></span><span class="sp"></span>'
+      + '<button class="ghost sm" data-a="wrap">自動換行</button><button class="ghost sm" data-a="ext">用預設應用程式開啟</button></div>'
+      + '<div class="text-scroll" tabindex="-1"><div class="text-body"><pre class="gutter" aria-hidden="true"></pre><pre class="text-src"><code></code></pre></div></div>';
+    $('.nm', this.el).textContent = rel;
+    this.scroll = $('.text-scroll', this.el);
+    this.el.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-a]');
+      if (!a) return;
+      if (a.dataset.a === 'wrap') a.classList.toggle('on', this.el.classList.toggle('wrap'));
+      else td.invoke('file.openExternal', st.bookId, this.rel).catch(fail);
+    });
+    this.setText(data);
+  }
+
+  get name() { return C.baseName(this.rel); }
+
+  setText(data) {
+    this.mtimeMs = data.mtimeMs;
+    this.size = data.size;
+    const text = data.text || '';
+    this.lines = text ? text.split('\n').length : 0;
+    const code = $('code', this.el);
+    code.removeAttribute('data-hl');
+    code.textContent = text;
+    const ext = C.extOf(this.rel);
+    code.dataset.lang = ['log', 'out', 'txt', 'csv', 'tsv'].includes(ext) ? '' : ext;
+    let g = '';
+    for (let i = 1; i <= this.lines; i++) g += `${i}\n`;
+    $('.gutter', this.el).textContent = g;
+    if (text.length <= 200000) highlightPre($('pre.text-src', this.el));
+  }
+
+  info() { return [`${this.lines.toLocaleString()} 行`, this.size != null ? fmtSize(this.size) : ''].filter(Boolean).join(' · '); }
+  scrollState() { return { top: this.scroll.scrollTop }; }
+  restoreScroll(s) { if (s && s.top != null) requestAnimationFrame(() => { this.scroll.scrollTop = s.top; }); }
+  show() { this.el.hidden = false; }
+  hide() { this.el.hidden = true; }
+  destroy() { this.el.remove(); }
+}
+
 /** PDF（pdf-view.js 的 PdfView） */
 class PdfDoc {
   constructor(tab, rel, { page } = {}) {
@@ -778,9 +829,12 @@ function onDocClick(e, doc) {
     if (r.type === 'local') {
       const hash = r.hash || '';
       const page = /^page=(\d+)$/.exec(hash);
+      // 右側窗格中的連結在右側跳轉；左邊的連結 ⌥點擊時開到右側
+      // 摘要面板沒有所屬的窗格：開到目前操作中的那一邊
+      const pane = isP2(doc) || e.altKey ? 2 : doc.tab ? 1 : undefined;
       // 記下點的是第幾個連結：返回時捲到它並閃一下
       const from = doc.art ? { rel: doc.rel, link: [...doc.art.querySelectorAll('a')].indexOf(a) } : null;
-      openPath(r.path, { hash: page ? '' : hash, page: page ? Number(page[1]) : undefined, newTab: e.metaKey || e.ctrlKey, dir: r.dir, fromLink: from });
+      openPath(r.path, { hash: page ? '' : hash, page: page ? Number(page[1]) : undefined, newTab: (e.metaKey || e.ctrlKey) && pane !== 2, dir: r.dir, fromLink: pane === 2 && !isP2(doc) ? null : from, pane });
     } else if (r.type === 'outside') toast('這個連結不在書的資料夾內，不能開啟', 'warn');
   }
 }
@@ -954,6 +1008,189 @@ function openImagePopup(doc, rel) {
   lb.open(list, i);
 }
 
+/* ───────────── 分割畫面（右側窗格） ───────────── */
+
+const p2 = { open: false, sync: false, tab: { id: 'p2', doc: null, back: [], fwd: [], loadSeq: 0 } };
+const isP2 = (doc) => !!doc && doc.tab === p2.tab;
+
+function setPaneFocus(n) {
+  st.focusPane = p2.open ? n : 1;
+  $('#stage').classList.toggle('focus', p2.open && st.focusPane === 1);
+  $('#pane2').classList.toggle('focus', p2.open && st.focusPane === 2);
+}
+
+function showPane2(on) {
+  p2.open = on;
+  $('#pane2').hidden = !on;
+  $('#paneHandle').hidden = !on;
+  $('#panes').classList.toggle('split', on);
+  $('#paneBtn').classList.toggle('on', on);
+  setPaneFocus(on ? 2 : 1);
+}
+
+/** 在右側窗格開啟（只能閱讀；有自己的上一頁／下一頁） */
+async function openInPane2(rel, { hash = '', page, dir = false, push = true, scroll, fromLink = null } = {}) {
+  if (!st.bookId) return;
+  let target = rel;
+  if (dir || st.dirSet.has(rel) || rel === '') {
+    target = dirIndex(rel);
+    if (!target) { toast('這個資料夾沒有 README.md 或 index.md', 'info'); return; }
+  }
+  const kind = C.fileKind(target);
+  if (kind === 'other') { openPath(target); return; }
+  const tab = p2.tab;
+  if (!p2.open) showPane2(true);
+  if (tab.doc && tab.doc.rel === target) {
+    if (hash && tab.doc.goAnchor) tab.doc.goAnchor(hash);
+    if (page && tab.doc.goPage) tab.doc.goPage(page);
+    setPaneFocus(2);
+    return;
+  }
+  const seq = ++tab.loadSeq;
+  let doc;
+  try { doc = await makeDoc(tab, target, { mode: 'read', page }); } catch (err) { fail(err); return; }
+  if (tab.loadSeq !== seq) { doc.destroy(); return; }
+  if (push && tab.doc) {
+    tab.back.push({ rel: tab.doc.rel, scroll: tab.doc.scrollState(), mode: 'read', link: fromLink && fromLink.rel === tab.doc.rel ? fromLink.link : -1 });
+    if (tab.back.length > 100) tab.back.shift();
+    tab.fwd = [];
+  }
+  mountPane2(doc);
+  if (hash && doc.goAnchor) doc.goAnchor(hash);
+  else if (scroll) doc.restoreScroll(scroll);
+  setPaneFocus(2);
+}
+
+function mountPane2(doc) {
+  const tab = p2.tab;
+  if (tab.doc) tab.doc.destroy();
+  tab.doc = doc;
+  $('#pane2 .p2-empty').hidden = true;
+  $('#pane2 .p2-body').append(doc.el);
+  doc.show();
+  renderPane2Bar();
+  saveSession();
+}
+
+async function goHistory2(dir) {
+  const tab = p2.tab;
+  const from = dir < 0 ? tab.back : tab.fwd;
+  const to = dir < 0 ? tab.fwd : tab.back;
+  const entry = from.pop();
+  if (!entry || !tab.doc) return;
+  let doc;
+  try { doc = await makeDoc(tab, entry.rel, { mode: 'read' }); } catch (err) { fail(err); return; }
+  to.push({ rel: tab.doc.rel, scroll: tab.doc.scrollState(), mode: 'read', link: -1 });
+  mountPane2(doc);
+  doc.restoreScroll(entry.scroll);
+  if (entry.link >= 0 && doc.preview) {
+    doc.preview.whenComplete(() => requestAnimationFrame(() => {
+      const a = doc.art.querySelectorAll('a')[entry.link];
+      if (a) { a.scrollIntoView({ block: 'center' }); flash(a); }
+    }));
+  }
+}
+
+function renderPane2Bar() {
+  const tab = p2.tab;
+  const d = tab.doc;
+  $('#pane2 [data-p2="back"]').disabled = !tab.back.length;
+  $('#pane2 [data-p2="fwd"]').disabled = !tab.fwd.length;
+  $('#pane2 [data-p2="sync"]').classList.toggle('on', p2.sync);
+  const t = $('#pane2 .p2-title');
+  if (!d) { t.textContent = ''; return; }
+  const dirPart = C.dirOf(d.rel);
+  t.innerHTML = `${dirPart ? `${esc(dirPart)} › ` : ''}<b>${esc(d.kind === 'md' ? titleOf(d.rel) : C.baseName(d.rel))}</b>`;
+  t.title = d.rel;
+  const prev = tab.back[tab.back.length - 1];
+  $('#pane2 [data-p2="back"]').title = prev ? `返回「${titleOf(prev.rel)}」` : '上一頁';
+}
+
+function closePane2() {
+  const tab = p2.tab;
+  if (tab.doc) tab.doc.destroy();
+  tab.doc = null;
+  tab.back = [];
+  tab.fwd = [];
+  $('#pane2 .p2-empty').hidden = false;
+  showPane2(false);
+  saveSession();
+}
+
+/** 左右對調 */
+async function swapPanes() {
+  const left = activeDoc();
+  const right = p2.tab.doc;
+  if (!right) return;
+  if (left && left.dirty) { toast('請先儲存左邊的文件', 'warn'); return; }
+  const lScroll = left ? left.scrollState() : null;
+  const rScroll = right.scrollState();
+  const lRel = left && left.rel;
+  await openPath(right.rel, { pane: 1, scroll: rScroll });
+  if (lRel) await openInPane2(lRel, { scroll: lScroll });
+}
+
+/** 分割畫面按鈕：沒開時把目前的文件也在右側開一份（之後點右側、再從檔案樹開別的文件） */
+function togglePane2() {
+  if (p2.open) { closePane2(); return; }
+  showPane2(true);
+  const d = activeDoc();
+  if (d) openInPane2(d.rel, { scroll: d.scrollState() });
+}
+
+/** 同步捲動：兩邊依捲動比例一起捲（比對兩份結構相近的文件） */
+let syncLock = 0;
+function onAnyScroll(e) {
+  if (!p2.open || !p2.sync) return;
+  const left = activeDoc();
+  const right = p2.tab.doc;
+  if (!left || !right || !left.scroll || !right.scroll) return;
+  const src = e.target === left.scroll ? left.scroll : e.target === right.scroll ? right.scroll : null;
+  if (!src || performance.now() < syncLock) return;
+  const dst = src === left.scroll ? right.scroll : left.scroll;
+  const f = src.scrollTop / Math.max(1, src.scrollHeight - src.clientHeight);
+  syncLock = performance.now() + 50;
+  dst.scrollTop = f * (dst.scrollHeight - dst.clientHeight);
+}
+
+function bindPanes() {
+  $('#paneBtn').onclick = togglePane2;
+  $('#pane2 .p2-bar').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-p2]');
+    if (!b) return;
+    const a = b.dataset.p2;
+    if (a === 'back') goHistory2(-1);
+    else if (a === 'fwd') goHistory2(1);
+    else if (a === 'close') closePane2();
+    else if (a === 'swap') swapPanes();
+    else if (a === 'sync') { p2.sync = !p2.sync; renderPane2Bar(); }
+  });
+  $('#stage').addEventListener('pointerdown', () => setPaneFocus(1), true);
+  $('#pane2').addEventListener('pointerdown', () => setPaneFocus(2), true);
+  document.addEventListener('scroll', onAnyScroll, true);
+  const h = $('#paneHandle');
+  h.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('drag');
+    const rect = $('#panes').getBoundingClientRect();
+    const move = (ev) => {
+      const pct = Math.max(20, Math.min(80, ((rect.right - ev.clientX) / rect.width) * 100));
+      $('#panes').style.setProperty('--p2w', `${pct.toFixed(1)}%`);
+    };
+    const up = () => {
+      h.classList.remove('drag');
+      h.removeEventListener('pointermove', move);
+      h.removeEventListener('pointerup', up);
+      localStorage.setItem('mdbook:p2w', parseFloat($('#panes').style.getPropertyValue('--p2w')) || 50);
+    };
+    h.addEventListener('pointermove', move);
+    h.addEventListener('pointerup', up);
+  });
+  const w = Number(localStorage.getItem('mdbook:p2w'));
+  if (w) $('#panes').style.setProperty('--p2w', `${w}%`);
+}
+
 /* ───────────── 全螢幕查看 ───────────── */
 
 function setFull(on) {
@@ -1005,10 +1242,11 @@ async function makeDoc(tab, rel, { mode, page } = {}) {
   const kind = C.fileKind(rel);
   if (kind === 'image') return new ImageDoc(tab, rel);
   if (kind === 'pdf') return new PdfDoc(tab, rel, { page });
-  if (kind !== 'md') throw new Error(`不支援的檔案：${rel}`);
+  if (kind !== 'md' && kind !== 'text') throw new Error(`不支援的檔案：${rel}`);
   const data = await td.invoke('file.read', st.bookId, rel);
   if (data.tooLarge) throw new Error(`檔案超過 ${fmtSize(data.max)}（${fmtSize(data.size)}），無法開啟`);
   if (data.binary) throw new Error('這個檔案不是文字檔');
+  if (kind === 'text') return new TextDoc(tab, rel, data);
   return new MdDoc(tab, rel, data, { mode });
 }
 
@@ -1025,8 +1263,10 @@ function dirIndex(dir) {
  * 開啟書中的檔案。
  * 一般在目前的分頁中開啟（像瀏覽器一樣可以上一頁）；目前分頁有未儲存的內容、或 newTab 時開新分頁。
  */
-async function openPath(rel, { hash = '', page, newTab = false, mode, dir = false, push = true, scroll, fromLink = null } = {}) {
+async function openPath(rel, { hash = '', page, newTab = false, mode, dir = false, push = true, scroll, fromLink = null, pane } = {}) {
   if (!st.bookId) return;
+  // 分割畫面：⌥點擊，或目前操作中的是右側窗格時，開到右側
+  if (pane === 2 || (pane == null && p2.open && st.focusPane === 2 && !newTab)) return openInPane2(rel, { hash, page, dir, push, scroll, fromLink });
   let target = rel;
   if (dir || st.dirSet.has(rel) || rel === '') {
     const idx = dirIndex(rel);
@@ -1263,7 +1503,7 @@ async function saveDoc(doc) {
 }
 
 async function reloadDoc(doc, force = false) {
-  if (doc.kind === 'md') {
+  if (doc.kind === 'md' || doc.kind === 'text') {
     const data = await td.invoke('file.read', st.bookId, doc.rel).catch(() => null);
     if (!data || data.tooLarge || data.binary) return;
     if (!force && data.mtimeMs === doc.mtimeMs) return;
@@ -1277,7 +1517,7 @@ async function reloadDoc(doc, force = false) {
 /** 後端通知檔案變動：沒有未儲存內容的文件自動重新載入，有的話顯示提示 */
 function onFilesChanged(rels) {
   const set = new Set(rels);
-  for (const t of st.tabs) {
+  for (const t of [...st.tabs, p2.tab]) {
     const d = t.doc;
     if (!d || !set.has(d.rel)) continue;
     if (!st.fileSet.has(d.rel) && C.fileKind(d.rel) !== 'other') {
@@ -1324,6 +1564,7 @@ async function openBook(id) {
     saveSession(true);
     for (const t of st.tabs) if (t.doc) t.doc.destroy();
     st.tabs = [];
+    closePane2();
     st.active = null;
   }
   const t0 = performance.now();
@@ -1348,6 +1589,8 @@ async function openBook(id) {
     for (const x of tabs) await openPath(x.rel, { newTab: true, mode: x.mode, scroll: x.scroll, push: false });
     const a = st.tabs[Math.min(sess.active || 0, st.tabs.length - 1)];
     if (a) activate(a.id);
+    if (sess.pane2 && st.fileSet.has(sess.pane2.rel)) await openInPane2(sess.pane2.rel, { scroll: sess.pane2.scroll, push: false });
+    setPaneFocus(1);
   } else {
     const first = (snap.lastFile && st.fileSet.has(snap.lastFile) && snap.lastFile) || dirIndex('') || (snap.summary.order || [])[0];
     if (first) await openPath(first, { newTab: true });
@@ -1450,7 +1693,7 @@ function treeContext(n, e) {
   const items = [];
   const dir = n ? (n.dir ? n.rel : C.dirOf(n.rel)) : '';
   if (n && !n.dir) {
-    items.push(['開啟', () => openPath(n.rel)], ['在新分頁開啟', () => openPath(n.rel, { newTab: true })]);
+    items.push(['開啟', () => openPath(n.rel, { pane: 1 })], ['在新分頁開啟', () => openPath(n.rel, { newTab: true })], ['在右側分割畫面開啟（⌥點擊）', () => openPath(n.rel, { pane: 2 })]);
     const d = activeDoc();
     if (d && d.rel !== n.rel) items.push(['複製連結（相對於目前文件）', () => copyLink(d.rel, n.rel)]);
     items.push(['複製路徑', () => copyText(n.rel).then(() => toast('已複製', 'success'))], '-');
@@ -1699,6 +1942,7 @@ function saveSession(now) {
     active: Math.max(0, st.tabs.findIndex((t) => t.id === st.active)),
     expanded: tree ? [...tree.expanded].filter(Boolean) : [],
     side: st.side,
+    pane2: p2.open && p2.tab.doc ? { rel: p2.tab.doc.rel, scroll: p2.tab.doc.scrollState() } : null,
   };
   try { localStorage.setItem(sessKey(st.bookId), JSON.stringify(data)); } catch { /* 空間不足時略過 */ }
 }
@@ -1722,7 +1966,7 @@ async function loadSettings() {
 function bindUi() {
   tree = new window.FileTree($('#tree'), {
     list: (dir) => td.invoke('tree.list', st.bookId, dir),
-    onOpen: (n, { newTab }) => openPath(n.rel, { newTab }),
+    onOpen: (n, { newTab, alt }) => openPath(n.rel, { newTab, pane: alt ? 2 : undefined }),
     onContext: treeContext,
     onExpand: () => saveSessionSoon(),
     onRows: (n) => { $('#treeEmpty').hidden = n > 0; $('#treeEmpty').textContent = '這個資料夾裡沒有 Markdown、圖片或 PDF'; },
@@ -1808,6 +2052,7 @@ function bindUi() {
   $('#backBtn').onclick = () => goHistory(-1);
   $('#navBack').onclick = () => goHistory(-1);
   $('#fullBtn').onclick = () => setFull();
+  bindPanes();
   $('#fullExit').onclick = () => setFull(false);
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('full')) setFull(false); });
   lb.bind();
@@ -1873,7 +2118,7 @@ function bindUi() {
       if (qoInput.value && !qo.items.length) filterQuick(qoInput.value);
       const it = qo.items[qo.sel];
       closeQuick();
-      if (it) openPath(it.rel, { newTab: e.metaKey || e.ctrlKey });
+      if (it) openPath(it.rel, { newTab: e.metaKey || e.ctrlKey, pane: e.altKey ? 2 : undefined });
     } else if (e.key === 'Escape') { e.preventDefault(); closeQuick(); }
   });
   $('#qoList').addEventListener('click', (e) => {
@@ -1925,6 +2170,7 @@ async function writeSummary() {
 function onKey(e) {
   if (lb.isOpen()) { lb.onKey(e); return; }
   const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.altKey && (e.code === 'Backslash' || e.key === '\\')) { e.preventDefault(); togglePane2(); return; }
   if (e.key === 'F11' || (e.key.toLowerCase() === 'f' && e.metaKey && e.ctrlKey)) { e.preventDefault(); setFull(); return; }
   const inEditor = !!(e.target.closest && e.target.closest('.cm-editor'));
   if (e.altKey && !mod && !inEditor && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) {

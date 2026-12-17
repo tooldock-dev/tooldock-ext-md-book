@@ -15,7 +15,7 @@ const { Ignorer } = require('./ignore');
 const { scanBook, pool } = require('./scan');
 const S = require('./summary');
 
-const CACHE_VERSION = 2; // 解析或摘要規則改變時加一，舊暫存自動作廢
+const CACHE_VERSION = 3; // 解析或摘要規則改變時加一，舊暫存自動作廢
 const MAX_PARSE = 20 * 1024 * 1024; // 超過的 Markdown 不解析標題與簡介（照常列入摘要）
 const WATCH_DEBOUNCE = 300;
 const SAVE_DEBOUNCE = 2000;

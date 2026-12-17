@@ -8,7 +8,7 @@
 
   const ROW_H = 24;
   const OVERSCAN = 8;
-  const ICON = { dir: '📁', dirOpen: '📂', md: '📄', image: '🖼', pdf: '📕', other: '·' };
+  const ICON = { dir: '📁', dirOpen: '📂', md: '📄', image: '🖼', pdf: '📕', text: '📃', other: '·' };
 
   class FileTree {
     /**
@@ -36,7 +36,7 @@
         if (!n) return;
         this.focusIdx = Number(row.dataset.i);
         if (n.dir) this.toggle(n.rel);
-        else this.opts.onOpen(n, { newTab: e.metaKey || e.ctrlKey });
+        else this.opts.onOpen(n, { newTab: e.metaKey || e.ctrlKey, alt: e.altKey });
         this.render();
       });
       el.addEventListener('auxclick', (e) => {
@@ -193,7 +193,7 @@
         else { const parent = MdCore.dirOf(n.rel); const pi = this.rows.findIndex((r) => r.rel === parent); if (pi >= 0) i = pi; }
       } else if (e.key === 'Enter' && n) {
         if (n.dir) this.toggle(n.rel);
-        else this.opts.onOpen(n, { newTab: e.metaKey || e.ctrlKey });
+        else this.opts.onOpen(n, { newTab: e.metaKey || e.ctrlKey, alt: e.altKey });
       } else return;
       e.preventDefault();
       this.focusIdx = Math.max(0, i);

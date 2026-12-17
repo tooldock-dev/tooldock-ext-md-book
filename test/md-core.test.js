@@ -121,3 +121,12 @@ test('轉換：file:/// 連結保留、檔名不會被當成網址', () => {
   assert.match(html, /href="http:\/\/www\.example\.com"/);
   assert.doesNotMatch(html, /javascript:/i.test(html) ? /href="javascript/ : /$^/);
 });
+
+test('文字檔：種類與自動連結', () => {
+  assert.equal(C.fileKind('a/e2e.log'), 'text');
+  assert.equal(C.fileKind('junit/TEST-com.example.X.xml'), 'text');
+  assert.equal(C.fileKind('Dockerfile'), 'text');
+  assert.equal(C.fileKind('x.html'), 'other');
+  const refs = C.findPathRefs('verification/evidence/WI-001/e2e.log、verification/evidence/WI-001/junit/TEST-com.example.survey.publicsurvey.PublicSurveyApiTest.xml、com.example.survey.config');
+  assert.deepEqual(refs.map((r) => r.path), ['verification/evidence/WI-001/e2e.log', 'verification/evidence/WI-001/junit/TEST-com.example.survey.publicsurvey.PublicSurveyApiTest.xml']);
+});

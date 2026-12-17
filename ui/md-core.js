@@ -16,18 +16,23 @@
 
   const MD_EXTS = ['md', 'markdown', 'mdown', 'mkd'];
   const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg', 'avif'];
+  // 純文字檔：在工具內以唯讀文字顯示（測試 log、JUnit XML、設定檔等常被文件引用）
+  const TEXT_EXTS = ['txt', 'log', 'out', 'xml', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'properties', 'env',
+    'csv', 'tsv', 'sql', 'sh', 'bash', 'zsh', 'bat', 'ps1', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'java', 'kt', 'py', 'rb', 'go', 'rs',
+    'c', 'h', 'cpp', 'hpp', 'cs', 'php', 'swift', 'css', 'scss', 'less', 'vue', 'svelte', 'gradle', 'diff', 'patch', 'feature', 'rst', 'adoc'];
 
   const extOf = (name) => {
     const m = /\.([^./\\]+)$/.exec(String(name || ''));
     return m ? m[1].toLowerCase() : '';
   };
 
-  /** 'md' | 'image' | 'pdf' | 'other' */
+  /** 'md' | 'image' | 'pdf' | 'text' | 'other' */
   function fileKind(name) {
     const e = extOf(name);
     if (MD_EXTS.includes(e)) return 'md';
     if (IMAGE_EXTS.includes(e)) return 'image';
     if (e === 'pdf') return 'pdf';
+    if (TEXT_EXTS.includes(e) || /^(dockerfile|makefile|license|changelog|\.gitignore|\.editorconfig)$/i.test(String(name || '').split('/').pop())) return 'text';
     return 'other';
   }
 
@@ -279,7 +284,7 @@
   /* ───────────── 純文字中的路徑（自動連結） ───────────── */
 
   // 能開啟的檔案種類；路徑字元可以有中文，不含空白與標點
-  const LINKABLE_EXT = [...MD_EXTS, ...IMAGE_EXTS, 'pdf'].sort((a, b) => b.length - a.length).join('|');
+  const LINKABLE_EXT = [...MD_EXTS, ...IMAGE_EXTS, 'pdf', ...TEXT_EXTS].sort((a, b) => b.length - a.length).join('|');
   const PATH_RE = new RegExp(
     `(?<![\\w./\\\\:~%@-])((?:\\.{1,2}/)*(?:[\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF@+-][\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF.@+-]*/)*[\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF@+-][\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF.@+-]*?\\.(?:${LINKABLE_EXT}))(#[\\w\\u3400-\\u9FFF-]+)?(?![\\w/\\\\-]|\\.\\w)`,
     'giu');
@@ -401,7 +406,7 @@
   }
 
   return {
-    MD_EXTS, IMAGE_EXTS, extOf, fileKind, isIndexName, naturalCompare,
+    MD_EXTS, IMAGE_EXTS, TEXT_EXTS, extOf, fileKind, isIndexName, naturalCompare,
     slugBase, slugger, plainInline, frontMatter, wordCount, extractMeta, titleFromName,
     normRel, dirOf, baseName, resolveLink, linkPath, fileUrlPath, findPathRefs, buildNameIndex, resolvePathRef, escLinkText, escText, fuzzyScore,
   };

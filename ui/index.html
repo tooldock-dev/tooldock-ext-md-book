@@ -61,6 +61,7 @@
           <button data-mode="split" title="分割（⌘\）">分割</button>
           <button data-mode="edit" title="編輯（⌘E）">編輯</button>
         </div>
+        <button class="ib" id="paneBtn" title="分割畫面：左右兩邊看不同文件（⌘⌥\；⌥點連結或檔案在右側開啟）">◫</button>
         <button class="ib" id="fullBtn" title="全螢幕查看（⌃⌘F，Esc 離開）">⛶</button>
       </div>
       <div id="mdTools" hidden>
@@ -99,6 +100,7 @@
         <button class="ghost sm" data-f="replace" title="切換到分割模式取代">取代…</button>
         <button class="ib sm" data-f="close" title="關閉（Esc）">✕</button>
       </div>
+      <div id="panes">
       <div id="stage">
         <div id="empty">
           <div class="welcome">
@@ -109,6 +111,20 @@
             <p class="faint keys">⌘P 快速開啟 · ⌘E 切換閱讀／編輯 · ⌘\ 分割 · ⌘F 尋找 · ⌘[ ⌘] 上一頁／下一頁</p>
           </div>
         </div>
+      </div>
+        <div id="paneHandle" hidden title="拖曳調整寬度"></div>
+        <section id="pane2" hidden>
+          <div class="p2-bar">
+            <button class="ib" data-p2="back" title="上一頁">←</button>
+            <button class="ib" data-p2="fwd" title="下一頁">→</button>
+            <span class="p2-title"></span>
+            <span class="sp"></span>
+            <button class="ghost sm" data-p2="sync" title="兩邊一起捲動">同步捲動</button>
+            <button class="ghost sm" data-p2="swap" title="左右對調">⇄ 對調</button>
+            <button class="ib" data-p2="close" title="關閉分割畫面">✕</button>
+          </div>
+          <div class="p2-body"><div class="p2-empty faint">點左側檔案樹、摘要或文件中的連結，在這裡開啟</div></div>
+        </section>
       </div>
       <div id="status"><span id="stLeft"></span><span class="sp"></span><span id="stRight"></span></div>
     </main>
