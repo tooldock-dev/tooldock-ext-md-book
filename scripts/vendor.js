@@ -33,6 +33,20 @@ const kFonts = path.join(__dirname, '..', 'node_modules', 'katex', 'dist', 'font
 fs.mkdirSync(path.join(out, 'katex', 'fonts'), { recursive: true });
 for (const f of fs.readdirSync(kFonts).filter((n) => n.endsWith('.woff2'))) fs.copyFileSync(path.join(kFonts, f), path.join(out, 'katex', 'fonts', f));
 
+// highlight.js（後端匯出 PDF 用）：lib/common 打包成一個 CommonJS 檔，上色樣式複製一份
+// （.tbxignore 排除了 highlight.js 的 lib/languages 與 styles，畫面只用 es/languages）
+require('esbuild').buildSync({
+  entryPoints: [path.join(__dirname, '..', 'node_modules', 'highlight.js', 'lib', 'common.js')],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  minify: true,
+  outfile: path.join(out, 'hljs-common.js'),
+  legalComments: 'none',
+});
+fs.copyFileSync(path.join(__dirname, '..', 'node_modules', 'highlight.js', 'styles', 'github.css'), path.join(out, 'hljs-github.css'));
+console.log(`highlight.js/lib/common → ui/vendor/hljs-common.js ${(fs.statSync(path.join(out, 'hljs-common.js')).size / 1024).toFixed(0)} KB`);
+
 const cmOut = path.join(out, 'cm');
 fs.rmSync(cmOut, { recursive: true, force: true });
 require('esbuild').buildSync({

@@ -21,7 +21,7 @@ let mdr = null;
 let hljs = null;
 let katex = null;
 const md = () => { if (!mdr) mdr = R.create(require('../ui/vendor/markdown-it.min.js')); return mdr; };
-const hl = () => { if (!hljs) hljs = require('highlight.js/lib/common'); return hljs; };
+const hl = () => { if (!hljs) hljs = require('../ui/vendor/hljs-common.js'); return hljs; };
 const kx = () => { if (!katex) katex = require('../ui/vendor/katex/katex.min.js'); return katex; };
 
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -149,7 +149,7 @@ async function buildHtml(book, rels, readText, o) {
     head += `<nav class="toc"><div class="toc-title">目錄</div><ol>${items}</ol></nav>`;
   }
   const html = `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>${escHtml(o.title)}</title></head><body>${head}${parts.join('\n')}</body></html>`;
-  let css = fs.readFileSync(path.join(EXT_ROOT, 'node_modules', 'highlight.js', 'styles', 'github.css'), 'utf8') + BOOK_CSS;
+  let css = fs.readFileSync(path.join(EXT_ROOT, 'ui', 'vendor', 'hljs-github.css'), 'utf8') + BOOK_CSS;
   if (hasMath) css += katexStyle();
   return { html, css, mermaid, docs: rels.length - missing.length, bytes: Buffer.byteLength(html), missing };
 }
