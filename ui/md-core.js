@@ -152,7 +152,8 @@
    * 擷取一份 Markdown 的資訊：{ title, desc, headings: [{ level, text, slug, line }], words, tags }
    * line 從 1 起算；略過程式碼區塊與 front matter。
    */
-  function extractMeta(text, { maxLevel = 6 } = {}) {
+  /** light：只要標題（建立索引用），不算字數、不擷取簡介 */
+  function extractMeta(text, { maxLevel = 6, light = false } = {}) {
     const src = String(text || '').replace(/^\uFEFF/, '');
     const fm = frontMatter(src);
     const lines = src.split('\n');
@@ -164,7 +165,7 @@
     let para = [];
     let paraLine = 0;
     const flushPara = () => {
-      if (!desc && para.length) {
+      if (!light && !desc && para.length) {
         const t = plainInline(joinLines(para)).replace(/\s+/g, ' ').trim();
         if (t) desc = t.length > DESC_MAX ? `${t.slice(0, DESC_MAX)}…` : t;
       }
@@ -176,23 +177,32 @@
       if (level <= maxLevel) headings.push({ level, text: t, slug: s, line });
       if (level === 1 && firstH1 === null) firstH1 = t;
     };
+    const hasCR = src.includes('\r');
     for (let i = fm.lines; i < lines.length; i++) {
-      const line = lines[i].replace(/\r$/, '');
+      const line = hasCR ? lines[i].replace(/\r$/, '') : lines[i];
+      // 第一個非空白字元（最多 3 個空白）：只有 # ` ~ = - 開頭的行才需要比對標題、程式碼區塊（大檔案時省下大部分的規則運算式）
+      let k = 0;
+      while (k < 3 && line.charCodeAt(k) === 32) k++;
+      const c0 = line[k];
+      const maybe = c0 === '#' || c0 === '`' || c0 === '~' || c0 === '=' || c0 === '-';
       if (fence) {
+        if (c0 !== '`' && c0 !== '~') continue;
         const m = FENCE.exec(line);
         if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.slice(m[0].length).trim()) fence = null;
         continue;
       }
-      // Setext 標題：段落後面緊接一行 === 或 ---
-      if (para.length && (SETEXT1.test(line) || SETEXT2.test(line))) {
-        addHeading(SETEXT1.test(line) ? 1 : 2, para.join(' '), paraLine);
-        para = [];
-        continue;
+      if (maybe) {
+        // Setext 標題：段落後面緊接一行 === 或 ---
+        if (para.length && (SETEXT1.test(line) || SETEXT2.test(line))) {
+          addHeading(SETEXT1.test(line) ? 1 : 2, para.join(' '), paraLine);
+          para = [];
+          continue;
+        }
+        const f = FENCE.exec(line);
+        if (f) { flushPara(); fence = f[1]; continue; }
+        const h = ATX.exec(line);
+        if (h) { flushPara(); addHeading(h[1].length, h[2] || '', i + 1); continue; }
       }
-      const f = FENCE.exec(line);
-      if (f) { flushPara(); fence = f[1]; continue; }
-      const h = ATX.exec(line);
-      if (h) { flushPara(); addHeading(h[1].length, h[2] || '', i + 1); continue; }
       if (!line.trim()) { flushPara(); continue; }
       if (!para.length) {
         if (NOT_PARA.test(line) || /^( {4}|\t)/.test(line)) continue;
@@ -205,7 +215,7 @@
     const title = (typeof d.title === 'string' && d.title) || firstH1 || null;
     const fmDesc = (typeof d.description === 'string' && d.description) || (typeof d.summary === 'string' && d.summary) || '';
     const tags = Array.isArray(d.tags) ? d.tags.map(String) : (typeof d.tags === 'string' && d.tags ? d.tags.split(/[,\s]+/).filter(Boolean) : []);
-    return { title, desc: fmDesc || desc, headings, words: wordCount(src), tags, frontMatterLines: fm.lines };
+    return { title, desc: fmDesc || desc, headings, words: light ? 0 : wordCount(src), tags, frontMatterLines: fm.lines };
   }
 
   /** 沒有標題時用檔名：去掉副檔名與數字前綴（01-、1_、01.） */

@@ -484,6 +484,7 @@ class MdDoc {
     this.preview.render(this.text);
     this.renderFoot();
     this.applyMode();
+    setTimeout(() => window.MdSearch.loadBacklinks(this), 0);
   }
 
   get name() { return C.baseName(this.rel); }
@@ -1605,6 +1606,7 @@ async function openBook(id) {
   const sess = loadSession();
   await tree.reset(sess.expanded);
   renderSummary();
+  window.MdSearch.resetSearchPanel();
   setSide(sess.side || st.side);
   syncChrome();
   $('#empty').hidden = false;
@@ -1646,6 +1648,7 @@ function setSide(side) {
   for (const b of $$('#sideTabs [data-side]')) b.classList.toggle('on', b.dataset.side === side);
   $('#filesPanel').hidden = side !== 'files';
   $('#summaryPanel').hidden = side !== 'summary';
+  $('#searchPanel').hidden = side !== 'search';
   if (side === 'summary') markSummary(true);
   saveSessionSoon();
 }
@@ -2021,6 +2024,8 @@ function bindUi() {
         case 'refreshBook': if (id) { await td.invoke('book.refresh', id); await tree.reloadAll(); toast('已重新整理', 'success'); } break;
         case 'rebuildBook': if (id) { busy('正在重建摘要…'); try { applySnapshot(await td.invoke('book.rebuild', id)); renderSummary(); updateStatusBar(); } finally { busy(); } toast('已重建摘要', 'success'); } break;
         case 'writeSummary': await writeSummary(); break;
+        case 'checkLinks': await window.MdSearch.checkLinks(); break;
+        case 'searchBook': window.MdSearch.openBookSearch(''); break;
         case 'removeBook': {
           if (!id) return;
           const r = await confirmBox(`從清單移除「${st.book.name}」？`, '只會移除清單與暫存，不會刪除資料夾裡的檔案。', ['移除', '取消']);
@@ -2222,6 +2227,9 @@ function onKey(e) {
   } else if (k === '\\') {
     e.preventDefault();
     if (d && d.setMode) d.setMode(d.mode === 'split' ? 'read' : 'split');
+  } else if (k === 'f' && e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    window.MdSearch.openBookSearch();
   } else if (k === 'f' && !e.shiftKey) {
     if (inEditor) return; // CodeMirror 自己的搜尋面板
     e.preventDefault();
@@ -2263,6 +2271,7 @@ function bindEvents() {
 async function main() {
   bindUi();
   bindEvents();
+  window.MdSearch.bindSearchPanel();
   await loadSettings();
   try {
     const r = await td.invoke('books.list');
@@ -2281,4 +2290,5 @@ async function main() {
   } catch (err) { fail(err); }
 }
 
-main();
+// 等後面的 script（search-panel.js、pdf-view.js）都載入後再開始
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', main); else main();

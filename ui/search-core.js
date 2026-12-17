@@ -1,0 +1,250 @@
+/**
+ * MD Book 搜尋核心（純函式，前後端共用；設計文件〈索引〉）：
+ * - 斷詞：英數字以字詞（NFKC、轉小寫）；中日韓文字以二字詞（bigram）＋單字，不需要詞典
+ * - 查詢語法：詞（AND）、"片語"、-排除、path:資料夾、tag:標籤、/規則運算式/
+ * - 區段：依標題把文件切成區段（搜尋結果指到「哪一篇、哪一節、哪一行」）
+ * - 連結擷取：[文字](連結)、![圖](連結)、參照式連結定義（反向連結、斷掉的連結報告）
+ * - 尋找與取代的比對：大小寫、整個字、規則運算式（$1、$<名稱> 參照群組）
+ * 畫面以 <script> 載入（window.SearchCore，需要先載入 MdCore），後端與測試用 require 載入。
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory(require('./md-core'));
+  else root.SearchCore = factory(root.MdCore);
+}(typeof self !== 'undefined' ? self : this, (C) => {
+  'use strict';
+
+  /* ───────────── 斷詞 ───────────── */
+
+  const CJK = '\\u3040-\\u30ff\\u3400-\\u9fff\\uf900-\\ufaff\\uac00-\\ud7af';
+  const TOKEN_RE = new RegExp(`[a-z0-9_]+|[${CJK}]+`, 'g');
+  const IS_CJK = new RegExp(`^[${CJK}]`);
+  const MAX_WORD = 40;
+
+  const norm = (s) => String(s || '').normalize('NFKC').toLowerCase();
+
+  /**
+   * 文字 → 詞項。英數字整個字；中日韓文字每個字一個詞項，相鄰兩個字再一個詞項。
+   * add(term) 每個出現都呼叫一次（計算詞頻用）。
+   */
+  function eachToken(text, add) {
+    eachTokenNorm(norm(text), add);
+  }
+
+  /** 同 eachToken，但 s 已經 norm 過（建立索引時整個檔案先 norm 一次） */
+  function eachTokenNorm(s, add) {
+    TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = TOKEN_RE.exec(s))) {
+      const w = m[0];
+      if (IS_CJK.test(w)) {
+        for (let i = 0; i < w.length; i++) {
+          add(w[i]);
+          if (i + 1 < w.length) add(w[i] + w[i + 1]);
+        }
+      } else if (w.length <= MAX_WORD) add(w);
+    }
+  }
+
+  function tokenize(text) {
+    const out = [];
+    eachToken(text, (t) => out.push(t));
+    return out;
+  }
+
+  /**
+   * 查詢詞 → 用來找候選區段的詞項（全部都要出現）。
+   * 中文兩個字以上只用二字詞（「安裝步驟」→ 安裝、裝步、步驟），一個字用單字；
+   * 英數字標成 prefix，可以找到以它開頭的字（conf → config）。
+   * @returns {{ t: string, prefix: boolean }[]}
+   */
+  function queryTokens(text) {
+    const s = norm(text);
+    const out = [];
+    const seen = new Set();
+    const push = (t, prefix) => { const k = `${t}${prefix ? '*' : ''}`; if (!seen.has(k)) { seen.add(k); out.push({ t, prefix }); } };
+    TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = TOKEN_RE.exec(s))) {
+      const w = m[0];
+      if (IS_CJK.test(w)) {
+        if (w.length === 1) push(w, false);
+        else for (let i = 0; i + 1 < w.length; i++) push(w[i] + w[i + 1], false);
+      } else if (w.length <= MAX_WORD) push(w, true);
+    }
+    return out;
+  }
+
+  /* ───────────── 查詢語法 ───────────── */
+
+  /**
+   * 安裝 proxy  "安裝步驟"  -草稿  path:guide/  tag:api  /re(gex)?/i
+   * @returns {{ terms: { text: string, neg: boolean, phrase: boolean }[], paths: string[], tags: string[], regex: { source: string, flags: string } | null, error?: string }}
+   */
+  function parseQuery(q) {
+    const src = String(q || '').trim();
+    const out = { terms: [], paths: [], tags: [], regex: null };
+    const re = /^\/(.+)\/([imsu]*)$/.exec(src);
+    if (re) {
+      try { new RegExp(re[1], re[2]); out.regex = { source: re[1], flags: re[2] }; } catch (err) { out.error = `規則運算式錯誤：${err.message}`; }
+      return out;
+    }
+    const TOK = /(-?)(?:(path|tag):)?(?:"([^"]*)"|(\S+))/gi;
+    let m;
+    while ((m = TOK.exec(src))) {
+      const neg = m[1] === '-';
+      const key = (m[2] || '').toLowerCase();
+      const phrase = m[3] != null;
+      const text = phrase ? m[3] : m[4];
+      if (!text) continue;
+      if (key === 'path') { out.paths.push(text.replace(/^\.?\/+/, '')); continue; }
+      if (key === 'tag') { out.tags.push(text.toLowerCase()); continue; }
+      out.terms.push({ text, neg, phrase });
+    }
+    return out;
+  }
+
+  /* ───────────── 比對（尋找、取代、確認候選） ───────────── */
+
+  const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const WB_L = '(?<![\\p{L}\\p{N}_])';
+  const WB_R = '(?![\\p{L}\\p{N}_])';
+
+  /**
+   * 尋找用的規則運算式（全域）。literal 時跳脫；word 時前後不能是字母、數字（中文也算字）。
+   * @param {string} find @param {{ regex?: boolean, caseSensitive?: boolean, word?: boolean, flags?: string }} o
+   */
+  function makeMatcher(find, o = {}) {
+    let src = o.regex ? find : escRe(find);
+    if (o.word) src = `${WB_L}(?:${src})${WB_R}`;
+    let flags = 'gu';
+    if (!o.caseSensitive) flags += 'i';
+    for (const f of o.flags || '') if ('ms'.includes(f) && !flags.includes(f)) flags += f;
+    if (o.flags && o.flags.includes('i') && !flags.includes('i')) flags += 'i';
+    return new RegExp(src, flags);
+  }
+
+  /** 取代文字展開：$& 整段、$1..$99 群組、$<名稱> 具名群組、$$ 錢字號（literal 模式不展開） */
+  function expandReplace(rep, m, regex) {
+    if (!regex) return rep;
+    return String(rep).replace(/\$(\$|&|\d{1,2}|<([^>]+)>)/g, (all, k, name) => {
+      if (k === '$') return '$';
+      if (k === '&') return m[0];
+      if (name != null) return (m.groups && m.groups[name]) != null ? m.groups[name] : '';
+      const n = Number(k);
+      if (n > 0 && n < m.length) return m[n] == null ? '' : m[n];
+      return all;
+    });
+  }
+
+  /** 每一處符合：[{ index, end, text, groups }]；零長度的符合略過，避免無窮迴圈 */
+  function findAll(text, re, max = 1e6) {
+    const out = [];
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) && out.length < max) {
+      if (m[0] === '') { re.lastIndex = m.index + 1; continue; }
+      out.push(m);
+    }
+    return out;
+  }
+
+  /**
+   * 查詢詞的確認用比對（不分大小寫、NFKC；可指定大小寫、整個字）。
+   * 英數字開頭的詞要從字首開始（conf 找得到 config，找不到 reconf），和索引的前綴比對一致。
+   */
+  function termMatcher(term, o = {}) {
+    const t = o.caseSensitive ? term : term.normalize('NFKC');
+    const re = makeMatcher(t, { caseSensitive: o.caseSensitive, word: o.word });
+    if (o.word || !/^[A-Za-z0-9_]/.test(t)) return re;
+    return new RegExp(`(?<![A-Za-z0-9_])${re.source}`, re.flags);
+  }
+
+  /* ───────────── 區段 ───────────── */
+
+  /**
+   * 依標題切成區段：[{ slug, title, path, line, end }]（行號從 1 起，end 不含）
+   * 第一個標題之前的內容是 slug 為空字串的區段。
+   */
+  function splitSections(text, { maxLevel = 4 } = {}) {
+    const meta = C.extractMeta(text, { maxLevel: 6, light: true });
+    meta.headings = meta.headings.filter((h) => h.level <= maxLevel);
+    const nLines = String(text || '').split('\n').length;
+    const out = [];
+    const stack = [];
+    let prev = { slug: '', title: '', path: [], line: 1 };
+    for (const h of meta.headings) {
+      // 標題之前有內容才成一個區段（文件第一行就是標題時沒有前言區段）
+      if (h.line > prev.line) out.push({ ...prev, end: h.line });
+      while (stack.length && stack[stack.length - 1].level >= h.level) stack.pop();
+      stack.push(h);
+      prev = { slug: h.slug, title: h.text, path: stack.map((x) => x.text), line: h.line };
+    }
+    out.push({ ...prev, end: nLines + 1 });
+    return { sections: out, meta };
+  }
+
+  /* ───────────── 連結擷取 ───────────── */
+
+  const LINK_RE = /(!?)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
+  const REFDEF_RE = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$/;
+  const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+  /**
+   * 文件中的連結：[{ href, line, image }]（略過程式碼區塊與行內程式碼）＋純文字中的檔案路徑 [{ path, hash, line }]
+   * max：最多各取幾個
+   */
+  function extractLinks(text, { max = 2000 } = {}) {
+    const lines = String(text || '').split('\n');
+    const links = [];
+    const refs = [];
+    let fence = null;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (fence) {
+        const f = FENCE.exec(line);
+        if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+        continue;
+      }
+      const f = FENCE.exec(line);
+      if (f) { fence = f[1]; continue; }
+      if (/^( {4}|\t)/.test(line) && !line.trim().startsWith('-')) continue;
+      const rd = REFDEF_RE.exec(line);
+      if (rd) { if (links.length < max) links.push({ href: rd[1], line: i + 1, image: false }); continue; }
+      // 行內程式碼中的連結語法不算連結，但裡面的檔案路徑算（自動連結也會連）
+      const noCode = line.replace(/`+[^`]*`+/g, (s) => ' '.repeat(s.length));
+      LINK_RE.lastIndex = 0;
+      let m;
+      while ((m = LINK_RE.exec(noCode)) && links.length < max) links.push({ href: m[2], line: i + 1, image: m[1] === '!' });
+      if (refs.length < max) {
+        const masked = line.replace(LINK_RE, (s) => ' '.repeat(s.length));
+        for (const r of C.findPathRefs(masked)) { if (refs.length < max) refs.push({ path: r.path, hash: r.hash, line: i + 1 }); }
+      }
+    }
+    return { links, refs };
+  }
+
+  /* ───────────── 前後文 ───────────── */
+
+  /** 一行中符合的位置做成片段：{ text, marks: [[start, end]] }；太長時取符合處前後 */
+  function snippet(line, re, width = 160) {
+    const s = String(line);
+    const marks = [];
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(s)) && marks.length < 20) {
+      if (m[0] === '') { re.lastIndex = m.index + 1; continue; }
+      marks.push([m.index, m.index + m[0].length]);
+    }
+    let start = 0;
+    if (s.length > width && marks.length) start = Math.max(0, Math.min(marks[0][0] - 40, s.length - width));
+    const end = Math.min(s.length, start + width);
+    const text = (start > 0 ? '…' : '') + s.slice(start, end) + (end < s.length ? '…' : '');
+    const shift = start > 0 ? start - 1 : 0;
+    return { text, marks: marks.filter(([a, b]) => a >= start && b <= end).map(([a, b]) => [a - shift, b - shift]) };
+  }
+
+  return {
+    norm, eachToken, eachTokenNorm, tokenize, queryTokens, parseQuery, escRe, makeMatcher, expandReplace, findAll, termMatcher,
+    splitSections, extractLinks, snippet,
+  };
+}));
