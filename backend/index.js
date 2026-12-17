@@ -13,6 +13,9 @@ const { resolveIn, cleanRel } = require('./safe-path');
 const { listDir } = require('./scan');
 const files = require('./files');
 const assets = require('./assets');
+const { planRename } = require('./links');
+const exporter = require('./export');
+const C = require('../ui/md-core');
 
 const { PopoutServer } = require('./popout');
 
@@ -96,6 +99,12 @@ exports.activate = (ctx) => {
   }
 
   const abs = (b, rel, opts) => resolveIn(b.root, rel, opts);
+  /** 讀書中的文字檔（LF） */
+  const readRel = (b) => async (rel) => {
+    const d = await files.readText(abs(b, rel));
+    if (d.tooLarge || d.binary) throw new Error('無法讀取');
+    return d.text;
+  };
   /** 結果中出現的文件標題 */
   const titlesFor = (b, rels) => {
     const out = {};
@@ -202,6 +211,114 @@ exports.activate = (ctx) => {
     return { ...r, ms: Date.now() - t0, titles: titlesFor(b, r.broken.map((x) => x.from)) };
   });
 
+  // ── 匯出 PDF（M3）：先組 HTML（Mermaid 交給畫面畫成 SVG），再交給 ctx.render.pdf ──
+  const jobs = new Map();
+  handle('export.prepare', async (id, o = {}) => {
+    const b = await getBook(id);
+    await b.ready;
+    const scope = o.scope || 'book';
+    const isMd = (rel) => C.fileKind(rel) === 'md';
+    let rels;
+    let title;
+    if (scope === 'doc') {
+      rels = [cleanRel(o.rel)];
+      const m = b.meta.get(rels[0]);
+      title = (m && m.title) || C.titleFromName(C.baseName(rels[0]));
+    } else {
+      const order = (b.summary.order || []).filter((rel) => b.meta.has(rel));
+      const inOrder = new Set(order);
+      const rest = [...b.meta.keys()].filter((rel) => !inOrder.has(rel)).sort(C.naturalCompare);
+      rels = [...order, ...rest].filter(isMd);
+      const summaryName = b.opts.summaryName;
+      rels = rels.filter((rel) => rel !== summaryName);
+      if (scope === 'dir' && o.rel) {
+        const pre = `${cleanRel(o.rel)}/`;
+        rels = rels.filter((rel) => rel.startsWith(pre));
+        title = C.baseName(cleanRel(o.rel));
+      } else title = b.name;
+    }
+    if (!rels.length) throw new Error('沒有可以匯出的 Markdown 文件');
+    const read = readRel(b);
+    const reader = scope === 'doc' && typeof o.text === 'string' ? async () => o.text : read;
+    const r = await exporter.buildHtml(b, rels, reader, { title, cover: scope !== 'doc' });
+    if (r.bytes > exporter.MAX_HTML) throw new Error(`內容太大（${(r.bytes / 1048576).toFixed(1)} MB，上限 10 MB），請改成匯出其中一個資料夾`);
+    const job = crypto.randomBytes(8).toString('hex');
+    jobs.set(job, { bookId: id, html: r.html, css: r.css, mermaid: r.mermaid, title, name: scope === 'doc' ? C.baseName(rels[0]).replace(/\.[^.]+$/, '') : title });
+    while (jobs.size > 3) jobs.delete(jobs.keys().next().value);
+    return { job, mermaid: r.mermaid, docs: r.docs, missing: r.missing, bytes: r.bytes, title, canPdf: !!ctx.render };
+  });
+  handle('export.pdf', async (job, svgs) => {
+    const j = jobs.get(job);
+    if (!j) throw new Error('匯出的工作已過期，請再試一次');
+    if (!ctx.render) throw new Error('匯出 PDF 需要 ToolDock 1.7.0 以上');
+    const b = await getBook(j.bookId);
+    const safeName = String(j.name || 'book').replace(/[\\/:*?"<>|]/g, '_').slice(0, 100) || 'book';
+    const lastDir = ctx.storage.get('exportDir', null);
+    const dlg = await ctx.window.showSaveDialog({
+      title: '匯出 PDF',
+      defaultPath: path.join(lastDir && fs.existsSync(lastDir) ? lastDir : require('os').homedir(), `${safeName}.pdf`),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (dlg.canceled || !dlg.filePath) return { status: 'cancelled' };
+    const output = /\.pdf$/i.test(dlg.filePath) ? dlg.filePath : `${dlg.filePath}.pdf`;
+    ctx.storage.set('exportDir', path.dirname(output));
+    const html = exporter.fillMermaid(j.html, j.mermaid, svgs);
+    if (Buffer.byteLength(html) > exporter.MAX_HTML) throw new Error('加上圖表後內容超過 10 MB，請改成匯出其中一個資料夾');
+    const size = ctx.settings.get('mdBook.pdf.pageSize') || 'A4';
+    const r = await ctx.render.pdf({
+      html,
+      output,
+      baseDir: b.root,
+      title: j.title,
+      stylesheet: 'document',
+      css: j.css,
+      page: { size, margin: 15 },
+      footer: '{title}｜｜{page} / {pages}',
+      outline: true,
+      timeout: 300,
+    });
+    ctx.log.info(`匯出 PDF：${output}（${r.status}${r.pages ? `，${r.pages} 頁` : ''}${r.blocked.length ? `，擋下 ${r.blocked.length} 個資源` : ''}，${r.duration} ms）`);
+    jobs.delete(job);
+    return { ...r, file: output };
+  });
+  handle('export.reveal', (file) => {
+    // 只允許剛匯出的 PDF
+    if (typeof file !== 'string' || !/\.pdf$/i.test(file) || path.dirname(file) !== ctx.storage.get('exportDir', null)) throw new Error('不能開啟這個檔案');
+    return ctx.shell.showItemInFolder(file);
+  });
+  handle('export.open', (file) => {
+    if (typeof file !== 'string' || !/\.pdf$/i.test(file) || path.dirname(file) !== ctx.storage.get('exportDir', null)) throw new Error('不能開啟這個檔案');
+    return ctx.shell.openPath(file);
+  });
+
+  // ── 分享（資料交換）──
+  const shareText = async (b, rel, text) => {
+    if (typeof text === 'string') return text;
+    return readRel(b)(cleanRel(rel));
+  };
+  handle('share.info', () => ({ canShare: !!ctx.exchange, canPdf: !!ctx.render }));
+  handle('share.text', async (id, rel, text) => {
+    if (!ctx.exchange) throw new Error('分享需要 ToolDock 1.4.0 以上');
+    const b = await getBook(id);
+    const t = await shareText(b, rel, text);
+    const m = b.meta.get(cleanRel(rel));
+    const title = ((m && m.title) || C.titleFromName(C.baseName(rel))).slice(0, 200);
+    const pkg = ctx.exchange.create('tooldock.text', { mime: 'text/markdown', text: t, filename: C.baseName(cleanRel(rel)) }, { title, description: `由 MD Book 分享（${b.name} › ${cleanRel(rel)}）`.slice(0, 2000) });
+    return ctx.exchange.share(pkg);
+  });
+  handle('share.tables', async (id, rel, text) => {
+    const b = await getBook(id);
+    return exporter.tables(await shareText(b, rel, text)).map((t) => ({ name: t.name, line: t.line, columns: t.columns.length, rows: t.rows.length }));
+  });
+  handle('share.table', async (id, rel, index, text) => {
+    if (!ctx.exchange) throw new Error('分享需要 ToolDock 1.4.0 以上');
+    const b = await getBook(id);
+    const t = exporter.tables(await shareText(b, rel, text))[index];
+    if (!t) throw new Error('找不到這張表格');
+    const pkg = ctx.exchange.create('tooldock.table', exporter.toTablePayload(t), { title: t.name.slice(0, 200), description: `由 MD Book 分享，共 ${t.rows.length} 筆、${t.columns.length} 個欄位` });
+    return ctx.exchange.share(pkg, { preferReceiver: 'table-report' });
+  });
+
   // ── 檔案樹 ──
   handle('tree.list', async (id, dir) => {
     const b = await getBook(id);
@@ -231,15 +348,34 @@ exports.activate = (ctx) => {
     await b.touched(r);
     return r;
   });
-  handle('file.rename', async (id, from, to) => {
+  /** 重新命名前：會改寫幾個連結（讓畫面詢問） */
+  handle('links.renamePlan', async (id, from, to) => {
+    const b = await getBook(id);
+    await b.ready;
+    const plan = await planRename(b, cleanRel(from), cleanRel(to), readRel(b));
+    return { links: plan.links, textRefs: plan.textRefs, files: plan.files.map((x) => ({ rel: x.rel, count: x.matches.length })) };
+  });
+  /**
+   * 重新命名／移動。opts.updateLinks：一併改寫其他文件中指向它的連結（寫入前備份，可以用「復原上一次取代」還原連結）；
+   * opts.skip：不要改寫的文件（畫面上有未儲存修改的文件）
+   */
+  handle('file.rename', async (id, from, to, opts = {}) => {
     const b = await getBook(id);
     const f = cleanRel(from);
     const t = cleanRel(to);
     if (!f || !t) throw new Error('名稱不可為空');
+    let plan = null;
+    if (opts.updateLinks) { await b.ready; plan = await planRename(b, f, t, readRel(b)); }
     await files.rename(abs(b, f), abs(b, t, { mustExist: false }));
     await b.touched(f);
     await b.touched(t);
-    return t;
+    if (!plan || !plan.files.length) return { to: t, links: 0, files: 0, skipped: [] };
+    const skip = new Set(opts.skip || []);
+    const items = plan.files.filter((x) => !skip.has(x.rel)).map((x) => ({ rel: x.newRel, matches: x.matches }));
+    const r = await b.search.call('replaceApply', items);
+    for (const rel of r.changed) await b.touched(rel).catch(() => {});
+    emit('file:replaced', { bookId: id, files: r.changed });
+    return { to: t, links: r.replaced, files: r.files, skipped: [...plan.files.filter((x) => skip.has(x.rel)).map((x) => x.newRel), ...r.skipped.map((x) => x.rel)] };
   });
   handle('file.trash', async (id, rel) => {
     const b = await getBook(id);
@@ -314,6 +450,7 @@ exports.activate = (ctx) => {
       if (r.status === 'written') await ctx.window.toast(`已寫入 ${r.file}`, 'success');
       else await ctx.window.toast(`${r.file} 是手寫的摘要，沒有覆蓋`, 'warn');
     }),
+    ctx.commands.register('mdBook.exportPdf', async () => { await ctx.window.openView('mdBook.main'); emit('ui:command', { cmd: 'exportBook' }); }),
     ctx.commands.register('mdBook.search', async () => { await ctx.window.openView('mdBook.main'); emit('ui:command', { cmd: 'search' }); }),
     ctx.commands.register('mdBook.checkLinks', async () => { await ctx.window.openView('mdBook.main'); emit('ui:command', { cmd: 'checkLinks' }); }),
     ctx.settings.onDidChange((key) => {

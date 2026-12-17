@@ -18,6 +18,10 @@ ToolDock 擴充：把一個資料夾當成一本書來讀。
 - **整本書取代**：搜尋分頁按 ⇄，列出每一處「原文 → 取代後」，可以逐處或整個檔案取消勾選；寫入時重新確認原文沒變（變了就略過並回報），保留 CRLF 與 BOM，寫入前備份，可以「復原上一次」（保留 10 次）；尚未儲存的文件直接改編輯器內容
 - **反向連結**：文件底部列出「連到這裡的文件」與那一行（含文字中的路徑自動連結）
 - **檢查整本書的連結**：書的選單或指令，列出找不到的檔案與錨點，點了跳到那一行
+- **重新命名時更新連結**：檔案樹重新命名或移動檔案、資料夾時，列出其他文件中指向它的連結並詢問是否一併改寫（保留 `./`、`/`、`%20`、錨點、`file:///` 等原本的寫法；移動的文件自己的相對連結也會更新）；寫入前備份，可以在搜尋分頁「復原上一次」還原
+- **Mermaid、數學式**：` ```mermaid ` 畫成圖（雙擊看原始碼）；`$E=mc^2$`、`$$…$$`、` ```math ` 用 KaTeX 排版。函式庫捲到時才載入；行內數學式採 pandoc 規則，`$5 或 $10`、`$HOME` 不會被當成數學式
+- **匯出 PDF**：工具列 ⋯ 或書的選單，整本書（依摘要順序，含封面與目錄）、資料夾或一篇；每篇從新的一頁開始，書中文件之間的連結在 PDF 內可以點，PDF 書籤依標題產生；程式碼上色、數學式、Mermaid 圖都會印出（ToolDock 1.7.0 起）
+- **分享**：工具列 ⋯ 把目前文件以 Markdown（`tooldock.text`）分享，或把文件中的表格交給報表產生器（`tooldock.table`）
 - **大綱、快速開啟（⌘P）、文件中尋找（⌘F）**，重新開啟時還原分頁與位置
 
 設計文件：[docs/design/2026-12-17-md-book.md](docs/design/2026-12-17-md-book.md)
@@ -142,12 +146,14 @@ backend/search.js     全文索引的 worker 管理（閒置 60 秒結束）；s
 backend/search-engine.js  倒排索引（區段為單位）、查詢、整本書取代與復原
 backend/links.js      連結圖：反向連結、斷掉的連結
 backend/popout.js     獨立視窗（瀏覽器）的本機服務
+backend/export.js     匯出 PDF 的 HTML 組成、分享用的表格擷取
 ui/md-core.js         前後端共用：錨點、標題與簡介擷取、連結解析
 ui/search-core.js     前後端共用：斷詞、查詢語法、區段切分、連結擷取、取代比對
 ui/search-panel.js    搜尋分頁、取代預覽、斷掉的連結、反向連結
+ui/export-share.js    匯出 PDF、分享（工具列 ⋯）
 ui/md-render.js       Markdown 轉換（分段、增量）
 ui/app.js             畫面主程式；tree.js 檔案樹；editor.js CodeMirror；pdf-view.js PDF
-ui/vendor/            markdown-it、CodeMirror 打包（npm run vendor 產生）
+ui/vendor/            markdown-it、CodeMirror 打包、Mermaid、KaTeX（npm run vendor 產生）
 scripts/              vendor.js、bench.js、cm-entry.js
 ```
 

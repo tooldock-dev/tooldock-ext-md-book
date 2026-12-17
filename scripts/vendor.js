@@ -16,6 +16,23 @@ for (const [from, to] of [
   console.log(`${from} → ui/vendor/${to}`);
 }
 
+// Mermaid、KaTeX（M3，用到時才載入）：KaTeX 只複製 woff2 字型（現代 Chromium 只會用到 woff2）
+for (const [from, to] of [
+  ['mermaid/dist/mermaid.min.js', 'mermaid/mermaid.min.js'],
+  ['mermaid/LICENSE', 'mermaid/LICENSE'],
+  ['katex/dist/katex.min.js', 'katex/katex.min.js'],
+  ['katex/dist/katex.min.css', 'katex/katex.min.css'],
+  ['katex/LICENSE', 'katex/LICENSE'],
+]) {
+  const dst = path.join(out, to);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, '..', 'node_modules', from), dst); // 套件的 exports 不一定開放這些路徑
+  console.log(`${from} → ui/vendor/${to}`);
+}
+const kFonts = path.join(__dirname, '..', 'node_modules', 'katex', 'dist', 'fonts');
+fs.mkdirSync(path.join(out, 'katex', 'fonts'), { recursive: true });
+for (const f of fs.readdirSync(kFonts).filter((n) => n.endsWith('.woff2'))) fs.copyFileSync(path.join(kFonts, f), path.join(out, 'katex', 'fonts', f));
+
 const cmOut = path.join(out, 'cm');
 fs.rmSync(cmOut, { recursive: true, force: true });
 require('esbuild').buildSync({

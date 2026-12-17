@@ -17,7 +17,7 @@
   "tooldock": {
     "id": "md-book",
     "displayName": "MD Book",
-    "description": "以資料夾閱讀 Markdown 文件集：檔案樹、摘要入口文件、文件間連結、圖片與 PDF 檢視、編輯預覽、中文全文搜尋與整本書取代",
+    "description": "以資料夾閱讀 Markdown 文件集：檔案樹、摘要入口文件、文件間連結、圖片與 PDF 檢視、編輯預覽、中文全文搜尋與整本書取代、Mermaid 與數學式、整本書匯出 PDF",
     "icon": "📚",
     "engine": "^1.7.0",
     "activationEvents": [],
@@ -55,6 +55,10 @@
         {
           "id": "mdBook.checkLinks",
           "title": "MD Book：檢查整本書的連結"
+        },
+        {
+          "id": "mdBook.exportPdf",
+          "title": "MD Book：把整本書匯出成 PDF"
         }
       ],
       "configuration": {
@@ -143,6 +147,19 @@
           "type": "boolean",
           "default": false,
           "title": "摘要列出每篇的二級標題"
+        },
+        "mdBook.pdf.pageSize": {
+          "type": "string",
+          "enum": [
+            "A4",
+            "A5",
+            "Letter",
+            "Legal",
+            "A3"
+          ],
+          "default": "A4",
+          "title": "匯出 PDF 的紙張",
+          "description": "整本書、資料夾或單篇匯出 PDF 時使用的紙張大小"
         }
       }
     }
@@ -162,7 +179,9 @@
     "@lezer/highlight": "^1.2.5",
     "@types/node": "^22.0.0",
     "esbuild": "^0.28.2",
+    "katex": "^0.19.1",
     "markdown-it": "^14.3.4",
+    "mermaid": "^13.0.0",
     "tooldock-cli": "^1.1.0",
     "tooldock-types": "^1.0.0"
   },

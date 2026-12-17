@@ -108,3 +108,12 @@
 /* 文字中的路徑自動變成的連結：虛線底線，和作者寫的連結區分 */
 .md-doc a.auto-link { text-decoration: underline dotted; text-underline-offset: 3px; }
 .md-doc a.auto-link > code { color: inherit; }
+
+/* 數學式、Mermaid（M3） */
+.md-doc .math-block { margin: 0 0 16px; overflow-x: auto; overflow-y: hidden; text-align: center; }
+.md-doc .math-block > pre { text-align: left; }
+.md-doc .math:not([data-done]) , .md-doc .math-block:not([data-done]) { font-family: var(--mono, monospace); color: var(--fg-muted, #888); }
+.md-doc .mermaid-view { margin: 0 0 16px; text-align: center; overflow-x: auto; }
+.md-doc .mermaid-view svg { max-width: 100%; height: auto; }
+.md-doc pre.mermaid-err { position: relative; border-color: var(--err, #d33); }
+.md-doc pre.mermaid-err::before { content: attr(data-err); display: block; margin-bottom: 6px; color: var(--err, #d33); font-size: 12px; white-space: pre-wrap; }

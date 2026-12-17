@@ -25,6 +25,7 @@
             <div class="sep"></div>
             <button class="item" data-act="searchBook">搜尋與取代<span class="k">⇧⌘F</span></button>
             <button class="item" data-act="checkLinks">檢查整本書的連結</button>
+            <button class="item" data-act="exportBook">匯出整本書為 PDF…</button>
             <div class="sep"></div>
             <button class="item" data-act="removeBook">從清單移除（不刪除檔案）</button>
           </div>
@@ -86,6 +87,7 @@
         <button class="ib" id="paneBtn" title="分割畫面：左右兩邊看不同文件（⌘⌥\；⌥點連結或檔案在右側開啟）">◫</button>
         <button class="ib" id="popBtn" title="獨立視窗：用瀏覽器開啟完整的閱讀器（含檔案樹），可以拖到另一個螢幕全螢幕">⧉</button>
         <button class="ib" id="fullBtn" title="全螢幕查看（⌃⌘F，Esc 離開）">⛶</button>
+        <button class="ib" id="docMenuBtn" title="匯出 PDF、分享">⋯</button>
       </div>
       <div id="mdTools" hidden>
         <button class="ib" data-act="bold" title="粗體（⌘B）"><b>B</b></button>
@@ -201,6 +203,7 @@
   <script src="tree.js"></script>
   <script src="app.js"></script>
   <script src="search-panel.js"></script>
+  <script src="export-share.js"></script>
   <script src="pdf-view.js"></script>
 </body>
 </html>
