@@ -158,6 +158,13 @@
       if (this.opts.onRows) this.opts.onRows(rows.length);
     }
 
+    /** 從隱藏恢復顯示後：清掉舊的列再依目前的捲動位置重畫（避免殘影） */
+    repaint() {
+      this.box.innerHTML = '';
+      void this.el.offsetHeight;
+      this.render();
+    }
+
     schedule() {
       if (this.raf) return;
       this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); });

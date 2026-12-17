@@ -40,14 +40,16 @@ button.sm { min-height: 22px; padding: 0 8px; font-size: 12px; }
 
 #tree { position: relative; flex: 1; overflow: auto; outline: none; }
 #tree .vspace { width: 1px; }
-#tree .vrows { position: absolute; top: 0; left: 0; right: 0; }
+#tree .vrows { position: absolute; top: 0; left: 0; right: 0; will-change: transform; } /* 自己的繪製層：側欄隱藏又顯示後不留殘影（不能加 contain: paint，容器高度是 0 會把列裁掉） */
 #tree .row { position: absolute; left: 0; right: 0; height: var(--row-h); display: flex; align-items: center; gap: 4px; padding-right: 8px; white-space: nowrap; cursor: pointer; font-size: 13px; color: var(--fg); }
 #tree .row:hover { background: var(--bg-hover); }
 #tree .row.sel { background: var(--bg-active); color: var(--fg-strong); }
 #tree:focus .row.focus { outline: 1px solid var(--focus); outline-offset: -1px; }
 #tree .row .tw { flex: none; width: 14px; text-align: center; color: var(--fg-faint); font-size: 10px; }
 #tree .row .ic { flex: none; width: 18px; text-align: center; font-size: 12px; }
-#tree .row .nm { overflow: hidden; text-overflow: ellipsis; }
+/* ui-base.css 的 .row 是 flex-wrap: wrap：檔名太長時會換到第二行、壓到下一列，這裡固定不換行 */
+#tree .row { flex-wrap: nowrap; }
+#tree .row .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #tree .row .tt { overflow: hidden; text-overflow: ellipsis; color: var(--fg-faint); font-size: 11px; }
 #tree .row.dim .nm { color: var(--fg-muted); }
 #treeEmpty { padding: 16px; font-size: 12px; }
@@ -263,7 +265,9 @@ mark.find-hit.cur { background: var(--hit-cur); }
 /* 全螢幕查看：隱藏側欄、分頁列、狀態列，只留位置列與內容 */
 #fullExit { display: none; }
 body.full #app { grid-template-columns: 1fr; }
-body.full #side, body.full #topBar, body.full #status, body.full .resize-h { display: none; }
+body.full #topBar, body.full #status { display: none; }
+/* 側欄收成 0 寬但不移除：保留捲動位置與繪製狀態 */
+body.full #side { position: fixed; left: -10000px; top: 0; width: var(--side-w); height: 100vh; visibility: hidden; }
 body.full #fullExit { display: block; position: fixed; top: 6px; right: 10px; z-index: 50; padding: 3px 10px; font: 12px var(--font); color: var(--fg-muted); background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 999px; cursor: pointer; opacity: .35; transition: opacity .2s; }
 body.full #fullExit:hover { opacity: 1; color: var(--fg); }
 body.full #navBar { padding-right: 120px; }

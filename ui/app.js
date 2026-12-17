@@ -1228,8 +1228,11 @@ function setFull(on) {
     if (on && !document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
     if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   } catch { /* 忽略 */ }
-  // 版面寬度改變，維持閱讀位置
-  if (keep && d.restoreScroll) requestAnimationFrame(() => d.restoreScroll(keep));
+  // 版面寬度改變，維持閱讀位置；檔案樹重畫（避免殘影）
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (keep && d.restoreScroll) d.restoreScroll(keep);
+    if (!on && tree) tree.repaint();
+  }));
 }
 
 function bindSplitHandle(doc) {
@@ -2079,6 +2082,7 @@ function bindUi() {
   if (IS_POPOUT) { document.documentElement.classList.add('popout'); $('#popBtn').hidden = true; }
   bindPanes();
   $('#fullExit').onclick = () => setFull(false);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && tree) requestAnimationFrame(() => tree.repaint()); });
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('full')) setFull(false); });
   lb.bind();
   $('#crumbs').addEventListener('click', async (e) => {
