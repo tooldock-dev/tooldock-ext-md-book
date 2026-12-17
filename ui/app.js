@@ -268,6 +268,7 @@ class Preview {
     for (const img of el.querySelectorAll('img[data-local], img[data-remote]')) this.io.observe(img);
     for (const pre of el.querySelectorAll('pre > code[data-lang]')) if (pre.dataset.lang) this.io.observe(pre.parentElement);
     for (const a of el.querySelectorAll('a[data-href]')) markLink(a, this.ctx.rel);
+    autoLinkPaths(el, this.ctx.rel);
   }
 
   /** 最上層區塊與它的原始行號（捲動同步用），依位置排序 */
@@ -332,9 +333,65 @@ class Preview {
   destroy() { this.gen++; this.io.disconnect(); }
 }
 
+/** 連結解析：file:/// 連到書中的檔案時換成書中的路徑 */
+function resolveHref(fromRel, href) { return C.resolveLink(fromRel, href, st.book && st.book.root); }
+
+/** 檔名索引（自動連結用）；檔案清單改變時清掉，下次用到再建立 */
+function nameIndex() {
+  if (!st.nameIdx) st.nameIdx = C.buildNameIndex(st.fileSet);
+  return st.nameIdx;
+}
+
+const AUTOLINK_SKIP = 'a, pre, script, style, .katex, .md-find-hit';
+
+/**
+ * 純文字（含行內程式碼）中的檔案路徑：書中確實有這個檔案時變成連結。
+ * 開啟文件時每一段放進畫面時掃描一次；找不到或對到好幾個檔案時不連結，不會產生斷掉的連結。
+ */
+function autoLinkPaths(el, fromRel) {
+  if (!st.book || !st.fileSet.size || !setting('mdBook.autoLinkPaths', true)) return;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.nodeValue.length < 4 || n.parentElement.closest(AUTOLINK_SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const nodes = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  const idx = nameIndex();
+  for (const node of nodes) {
+    const refs = C.findPathRefs(node.nodeValue);
+    if (!refs.length) continue;
+    const text = node.nodeValue;
+    const parts = [];
+    let pos = 0;
+    for (const ref of refs) {
+      const hit = C.resolvePathRef(fromRel, ref.path, st.fileSet, idx);
+      if (!hit || hit.rel === fromRel && !ref.hash) continue;
+      const start = ref.start + hit.trim;
+      if (start > pos) parts.push(document.createTextNode(text.slice(pos, start)));
+      const a = document.createElement('a');
+      a.className = 'auto-link';
+      a.textContent = text.slice(start, ref.end);
+      a.setAttribute('href', '#');
+      a.dataset.href = C.linkPath(`/${hit.rel}`) + (ref.hash ? `#${ref.hash}` : '');
+      a.title = `${hit.rel}${ref.hash ? `#${ref.hash}` : ''}（自動連結）`;
+      parts.push(a);
+      pos = ref.end;
+    }
+    if (!parts.length) continue;
+    if (pos < text.length) parts.push(document.createTextNode(text.slice(pos)));
+    // 整段行內程式碼就是路徑時，連結包住 <code>，保留程式碼的樣式
+    const code = node.parentElement;
+    if (code.tagName === 'CODE' && parts.length === 1 && code.childNodes.length === 1) {
+      const a = parts[0];
+      a.textContent = '';
+      code.replaceWith(a);
+      a.append(code);
+    } else node.replaceWith(...parts);
+  }
+}
+
 /** 本機連結：標示找不到的檔案 */
 function markLink(a, fromRel) {
-  const r = C.resolveLink(fromRel, a.getAttribute('data-href'));
+  const r = resolveHref(fromRel, a.getAttribute('data-href'));
   if (r.type === 'outside') { a.classList.add('broken'); a.title = '這個連結不在書的資料夾內'; return; }
   if (r.type !== 'local') return;
   a.title = r.path + (r.hash ? `#${r.hash}` : '');
@@ -359,7 +416,7 @@ function loadImage(img, ctxDoc) {
     img.replaceWith(span);
     return;
   }
-  const r = C.resolveLink(ctxDoc.rel, img.dataset.local);
+  const r = resolveHref(ctxDoc.rel, img.dataset.local);
   const note = (msg) => { const s = document.createElement('span'); s.className = 'img-note'; s.textContent = `🖼 ${msg}`; img.replaceWith(s); };
   if (r.type !== 'local') { note(`圖片不在書的資料夾內：${img.dataset.local}`); return; }
   const kind = C.fileKind(r.path);
@@ -694,9 +751,9 @@ function onDocClick(e, doc) {
   e.preventDefault();
   const href = a.getAttribute('href') || '';
   if (a.dataset.ext) { td.shell.openExternal(/^\/\//.test(href) ? `https:${href}` : href); return; }
-  if (a.dataset.anchor) { doc.goAnchor(C.resolveLink(doc.rel, href).hash); return; }
+  if (a.dataset.anchor) { doc.goAnchor(resolveHref(doc.rel, href).hash); return; }
   if (a.dataset.href) {
-    const r = C.resolveLink(doc.rel, a.dataset.href);
+    const r = resolveHref(doc.rel, a.dataset.href);
     if (r.type === 'local') {
       const hash = r.hash || '';
       const page = /^page=(\d+)$/.exec(hash);
@@ -979,6 +1036,7 @@ let tree;
 function applySnapshot(snap) {
   st.book = { ...(st.book || {}), ...snap };
   st.fileSet = new Set(snap.files);
+  st.nameIdx = null;
   const dirs = new Set();
   for (const f of snap.files) {
     let d = C.dirOf(f);
@@ -1092,7 +1150,7 @@ function markSummary(scroll = true) {
   if (!summaryLinks) {
     summaryLinks = new Map();
     for (const a of $$('a[data-href]', box)) {
-      const r = C.resolveLink(summaryDoc.rel, a.dataset.href);
+      const r = resolveHref(summaryDoc.rel, a.dataset.href);
       if (r.type === 'local' && !r.hash && !summaryLinks.has(r.path)) summaryLinks.set(r.path, a);
     }
   }
@@ -1181,6 +1239,7 @@ async function newFile(dir) {
   if (C.fileKind(rel) !== 'md') rel += '.md';
   const created = await td.invoke('file.create', st.bookId, rel, 'file');
   st.fileSet.add(created);
+  st.nameIdx = null;
   await tree.reload([C.dirOf(created)]);
   await openPath(created, { newTab: true, mode: 'split' });
 }

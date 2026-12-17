@@ -79,6 +79,12 @@
           "title": "載入網路圖片",
           "description": "預設不載入，避免文件被追蹤何時開啟"
         },
+        "mdBook.autoLinkPaths": {
+          "type": "boolean",
+          "default": true,
+          "title": "自動連結文字中的路徑",
+          "description": "文件中沒有用連結格式寫的檔案路徑（例如 `design/design.md`、evidence/a.png），書中確實有這個檔案時自動變成連結。"
+        },
         "mdBook.editor.fontSize": {
           "type": "number",
           "default": 14,

@@ -85,3 +85,39 @@ test('標題中的 HTML 註解不算進標題與錨點', () => {
   const r = R.create(MarkdownIt);
   assert.match(r.render(text), /id="markdown-it"/);
 });
+
+test('純文字路徑：找出片段並對到書中的檔案', () => {
+  const refs = C.findPathRefs('見 design/design.md、`rules.md`、http://x.com/a.md、file:///a/b.md、v1.2.md、a.md#標題、manifest.yaml');
+  assert.deepEqual(refs.map((r) => r.path), ['design/design.md', 'rules.md', 'v1.2.md', 'a.md']);
+  assert.equal(refs[3].hash, '標題');
+  const files = ['m/design/design.md', 'm/spec/rules.md', 'a/legacy.md', 'm/analysis/legacy.md', 'm/v/ev/1.png', 'm/v/report.md'];
+  const set = new Set(files);
+  const idx = C.buildNameIndex(files);
+  const r = (from, p) => { const h = C.resolvePathRef(from, p, set, idx); return h && h.rel; };
+  assert.equal(r('m/v/accept.md', 'design/design.md'), 'm/design/design.md');
+  assert.equal(r('m/spec.md', 'rules.md'), 'm/spec/rules.md');
+  assert.equal(r('m/spec.md', 'legacy.md'), 'm/analysis/legacy.md'); // 共同資料夾較多
+  assert.equal(r('x.md', 'legacy.md'), null); // 無法判斷時不連結
+  assert.equal(r('m/v/report.md', 'v/ev/1.png'), 'm/v/ev/1.png');
+  assert.equal(r('m/v/report.md', '../spec/rules.md'), 'm/spec/rules.md');
+  assert.equal(r('m/v/report.md', '../nope/rules.md'), null);
+  assert.equal(r('a.md', 'SKILL.md'), null);
+  assert.deepEqual(C.resolvePathRef('m/x.md', '見design.md', set, idx), { rel: 'm/design/design.md', trim: 1 });
+});
+
+test('file:/// 連結：在書中時換成書中的路徑，書外的不能開', () => {
+  assert.deepEqual(C.resolveLink('m/a.md', 'file:///Users/u/book/m/spec/rules.md#x', '/Users/u/book'), { type: 'local', path: 'm/spec/rules.md', hash: 'x', dir: false });
+  assert.equal(C.resolveLink('m/a.md', 'file:///Users/u/book/%E8%B3%87%E6%96%99/a.md', '/Users/u/book').path, '資料/a.md');
+  assert.equal(C.resolveLink('m/a.md', 'file:///etc/passwd', '/Users/u/book').type, 'outside');
+  assert.equal(C.resolveLink('m/a.md', 'file:///Users/u/book2/a.md', '/Users/u/book').type, 'outside');
+  assert.equal(C.resolveLink('m/a.md', 'file:///Users/u/book/../x.md', '/Users/u/book').type, 'outside');
+});
+
+test('轉換：file:/// 連結保留、檔名不會被當成網址', () => {
+  const r = R.create(MarkdownIt);
+  const html = r.render('見 [rules.md](file:///Users/u/b/spec/rules.md)、rules.md、www.example.com、[x](javascript:alert(1))');
+  assert.match(html, /<a href="file:\/\/\/Users\/u\/b\/spec\/rules.md" data-href=/);
+  assert.doesNotMatch(html, /href="http:\/\/rules\.md"/);
+  assert.match(html, /href="http:\/\/www\.example\.com"/);
+  assert.doesNotMatch(html, /javascript:/i.test(html) ? /href="javascript/ : /$^/);
+});

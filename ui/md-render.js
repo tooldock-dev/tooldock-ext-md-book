@@ -63,7 +63,8 @@
   /** 本機路徑：相對路徑、/ 開頭；有協定（http:、data:…）或 // 開頭的不是 */
   function isLocalSrc(src) {
     if (!src) return false;
-    return !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src);
+    // file:/// 也算本機：在書的資料夾內時由畫面換成書中的路徑
+    return /^file:\/\//i.test(src) || !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(src);
   }
 
   function pagebreakRule(state, startLine, endLine, silent) {
@@ -128,6 +129,12 @@
 
   function create(MarkdownIt) {
     const md = new MarkdownIt({ html: false, linkify: true, typographer: false });
+    // 允許 file:///（書中的檔案由畫面換成書中的路徑）；其餘照 markdown-it 預設，擋 javascript:、vbscript:、data:（圖片除外）
+    const validate = md.validateLink.bind(md);
+    md.validateLink = (url) => /^file:\/\//i.test(String(url).trim()) || validate(url);
+    // 沒有 http:// 的網址只認常見的網域結尾：預設會把所有兩個字母的國碼當網域，
+    // rules.md（摩爾多瓦）、a.pl、b.sh 這類檔名會被當成網址
+    md.linkify.tlds('biz|com|edu|gov|net|org|pro|info|name|shop|io|dev|app|ai|co|tw|cn|jp|hk|uk|us|de|fr'.split('|'), false);
     md.block.ruler.before('paragraph', 'pagebreak', pagebreakRule, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
     md.core.ruler.push('task_list', taskRule);
     md.core.ruler.push('heading_ids', headingRule);

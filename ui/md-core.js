@@ -235,9 +235,20 @@
    * - local：path 是相對於書根目錄的路徑（已解碼），hash 是錨點（已解碼、不含 #）
    * - 以 / 開頭的路徑視為從書的根目錄算起（mdBook、GitHub 相同）
    */
-  function resolveLink(fromRel, href) {
-    const h = String(href || '').trim();
+  function resolveLink(fromRel, href, bookRoot) {
+    let h = String(href || '').trim();
     if (!h) return { type: 'invalid' };
+    // file:///絕對路徑：在書的資料夾內時當成書中的路徑（AI 工具產生的文件常用這種連結）
+    if (/^file:\/\//i.test(h)) {
+      const abs = fileUrlPath(h);
+      const rootN = String(bookRoot || '').replace(/\\/g, '/').replace(/\/+$/, '');
+      if (!abs || !rootN) return { type: 'outside', path: abs || h };
+      const absN = abs.replace(/\\/g, '/');
+      const win = /^[a-z]:\//i.test(rootN);
+      const inBook = win ? absN.toLowerCase().startsWith(`${rootN.toLowerCase()}/`) : absN.startsWith(`${rootN}/`);
+      if (!inBook) return { type: 'outside', path: abs };
+      h = `/${absN.slice(rootN.length + 1)}`.replace(/[%?]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`) + fileUrlHash(h);
+    }
     if (h[0] === '#') return { type: 'anchor', hash: safeDecode(h.slice(1)) };
     if (/^(https?:|mailto:|tel:)/i.test(h)) return { type: 'external', url: h };
     if (/^[a-z][a-z0-9+.-]*:/i.test(h) && !/^[a-z]:[\\/]/i.test(h)) return { type: 'invalid', url: h };
@@ -253,6 +264,99 @@
     const rel = normRel(joined);
     if (rel === null) return { type: 'outside', path: p };
     return { type: 'local', path: rel, hash, dir: /\/$/.test(p) };
+  }
+
+  /** file:///Users/a/b.md#x → /Users/a/b.md；file:///C:/a.md → C:/a.md */
+  function fileUrlPath(url) {
+    const m = /^file:\/\/([^/]*)(\/[^#?]*)/i.exec(url);
+    if (!m || (m[1] && m[1] !== 'localhost')) return '';
+    let p = safeDecode(m[2]);
+    if (/^\/[a-z]:\//i.test(p)) p = p.slice(1);
+    return p;
+  }
+  const fileUrlHash = (url) => { const i = url.indexOf('#'); return i >= 0 ? url.slice(i) : ''; };
+
+  /* ───────────── 純文字中的路徑（自動連結） ───────────── */
+
+  // 能開啟的檔案種類；路徑字元可以有中文，不含空白與標點
+  const LINKABLE_EXT = [...MD_EXTS, ...IMAGE_EXTS, 'pdf'].sort((a, b) => b.length - a.length).join('|');
+  const PATH_RE = new RegExp(
+    `(?<![\\w./\\\\:~%@-])((?:\\.{1,2}/)*(?:[\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF@+-][\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF.@+-]*/)*[\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF@+-][\\w\\u00C0-\\u024F\\u3400-\\u9FFF\\uF900-\\uFAFF.@+-]*?\\.(?:${LINKABLE_EXT}))(#[\\w\\u3400-\\u9FFF-]+)?(?![\\w/\\\\-]|\\.\\w)`,
+    'giu');
+  const QUICK_RE = new RegExp(`\\.(?:${LINKABLE_EXT})(?![\\w])`, 'i');
+  const CJK = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+
+  /** 文字中看起來像檔案路徑的片段：[{ start, end, path, hash }] */
+  function findPathRefs(text) {
+    const t = String(text || '');
+    if (!QUICK_RE.test(t)) return [];
+    const out = [];
+    PATH_RE.lastIndex = 0;
+    let m;
+    while ((m = PATH_RE.exec(t))) out.push({ start: m.index, end: m.index + m[0].length, path: m[1], hash: m[2] ? m[2].slice(1) : '' });
+    return out;
+  }
+
+  /** 檔名（小寫）→ 書中所有同名檔案；自動連結時用來找「只寫了後半段」的路徑 */
+  function buildNameIndex(files) {
+    const idx = new Map();
+    for (const rel of files) {
+      const k = baseName(rel).toLowerCase();
+      if (!idx.has(k)) idx.set(k, []);
+      idx.get(k).push(rel);
+    }
+    return idx;
+  }
+
+  const commonDirs = (a, b) => {
+    const x = dirOf(a).split('/');
+    const y = dirOf(b).split('/');
+    let n = 0;
+    while (n < x.length && n < y.length && x[n] && x[n] === y[n]) n++;
+    return n;
+  };
+
+  /**
+   * 純文字路徑 → 書中真的存在的檔案（找不到或無法判斷時回傳 null，不產生斷掉的連結）：
+   * 1. 相對於目前文件的資料夾（./ ../ 也可以）
+   * 2. 書中路徑以它結尾的檔案（例如 design/design.md 對到 modules/x/design/design.md）；
+   *    有好幾個時取和目前文件共同資料夾最多的那一個，仍然一樣多就不連結
+   * 3. 前面黏著中文（「見design.md」）時去掉前面的中文再試一次
+   */
+  function resolvePathRef(fromRel, ref, fileSet, nameIndex) {
+    const tryOne = (p) => {
+      const direct = normRel(p.startsWith('/') ? p : `${dirOf(fromRel || '')}/${p}`);
+      if (direct !== null && fileSet.has(direct)) return direct;
+      if (/(^|\/)\.\.?\//.test(p)) return null;
+      const tail = p.replace(/^\/+/, '');
+      const lower = tail.toLowerCase();
+      const cands = (nameIndex.get(baseName(tail).toLowerCase()) || []).filter((rel) => {
+        const r = rel.toLowerCase();
+        return r === lower || r.endsWith(`/${lower}`);
+      });
+      if (!cands.length) return null;
+      if (cands.length === 1) return cands[0];
+      let best = null;
+      let bestScore = -1;
+      let tie = false;
+      for (const c of cands) {
+        const sc = commonDirs(fromRel || '', c) * 1000 - c.split('/').length;
+        if (sc > bestScore) { best = c; bestScore = sc; tie = false; } else if (sc === bestScore) tie = true;
+      }
+      return tie ? null : best;
+    };
+    const p = String(ref || '');
+    const hit = tryOne(p);
+    if (hit) return { rel: hit, trim: 0 };
+    // 前面黏著的中文：只在第一段
+    const first = p.split('/')[0];
+    for (let i = 1; i < first.length; i++) {
+      if (CJK.test(first[i - 1]) && !CJK.test(first[i])) {
+        const r = tryOne(p.slice(i));
+        if (r) return { rel: r, trim: i };
+      }
+    }
+    return null;
   }
 
   /** 摘要中的連結路徑：保留中文，只編碼會打斷 Markdown 連結或 URL 的字元 */
@@ -299,6 +403,6 @@
   return {
     MD_EXTS, IMAGE_EXTS, extOf, fileKind, isIndexName, naturalCompare,
     slugBase, slugger, plainInline, frontMatter, wordCount, extractMeta, titleFromName,
-    normRel, dirOf, baseName, resolveLink, linkPath, escLinkText, escText, fuzzyScore,
+    normRel, dirOf, baseName, resolveLink, linkPath, fileUrlPath, findPathRefs, buildNameIndex, resolvePathRef, escLinkText, escText, fuzzyScore,
   };
 }));
