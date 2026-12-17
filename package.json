@@ -47,6 +47,14 @@
         {
           "id": "mdBook.writeSummary",
           "title": "MD Book：把摘要存到書中（SUMMARY.md）"
+        },
+        {
+          "id": "mdBook.search",
+          "title": "MD Book：搜尋與取代整本書"
+        },
+        {
+          "id": "mdBook.checkLinks",
+          "title": "MD Book：檢查整本書的連結"
         }
       ],
       "configuration": {

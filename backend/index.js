@@ -96,6 +96,12 @@ exports.activate = (ctx) => {
   }
 
   const abs = (b, rel, opts) => resolveIn(b.root, rel, opts);
+  /** 結果中出現的文件標題 */
+  const titlesFor = (b, rels) => {
+    const out = {};
+    for (const rel of rels) if (!(rel in out)) { const m = b.meta.get(rel); out[rel] = (m && m.title) || ''; }
+    return out;
+  };
 
   // ── 書的清單 ──
   handle('books.list', () => ({ books: loadBooks(), current: ctx.storage.get('current', null) }));
@@ -147,6 +153,53 @@ exports.activate = (ctx) => {
     const info = list.find((x) => x.id === id);
     if (info && info.lastFile !== rel) { info.lastFile = rel; ctx.storage.set('books', list); }
     return true;
+  });
+
+  // ── 整本書搜尋與取代（worker thread） ──
+  handle('search.status', async (id) => (await getBook(id)).search.progress);
+  handle('search.query', async (id, q, opts) => {
+    const b = await getBook(id);
+    const r = await b.search.call('query', String(q || ''), opts || {});
+    return { ...r, titles: titlesFor(b, [...(r.docs || []).map((x) => x.rel), ...(r.items || []).map((x) => x.rel)]) };
+  });
+  handle('search.replacePreview', async (id, o) => (await getBook(id)).search.call('replacePreview', o || {}));
+  handle('search.replaceApply', async (id, items) => {
+    const b = await getBook(id);
+    const r = await b.search.call('replaceApply', Array.isArray(items) ? items : []);
+    for (const rel of r.changed) await b.touched(rel).catch(() => {});
+    emit('file:replaced', { bookId: id, files: r.changed });
+    return r;
+  });
+  handle('search.lastUndo', async (id) => (await getBook(id)).search.call('lastUndo'));
+  handle('search.undo', async (id) => {
+    const b = await getBook(id);
+    const r = await b.search.call('undo');
+    for (const rel of r.changed) await b.touched(rel).catch(() => {});
+    emit('file:replaced', { bookId: id, files: r.changed });
+    return r;
+  });
+
+  // ── 反向連結、斷掉的連結 ──
+  handle('links.backlinks', async (id, rel) => {
+    const b = await getBook(id);
+    await b.ready;
+    const list = b.links().backlinks(cleanRel(rel)).slice(0, 200);
+    // 每一處的那一行文字（讀檔，最多 50 篇）
+    await Promise.all(list.slice(0, 50).map(async (g) => {
+      try {
+        const t = await files.readText(abs(b, g.from));
+        const lines = (t.text || '').split('\n');
+        g.texts = g.lines.slice(0, 5).map((n) => String(lines[n - 1] || '').trim().slice(0, 200));
+      } catch { g.texts = []; }
+    }));
+    return { items: list, titles: titlesFor(b, list.map((g) => g.from)) };
+  });
+  handle('links.check', async (id) => {
+    const b = await getBook(id);
+    await b.ready;
+    const t0 = Date.now();
+    const r = b.links().check(b.meta, new Set(b.files.keys()));
+    return { ...r, ms: Date.now() - t0, titles: titlesFor(b, r.broken.map((x) => x.from)) };
   });
 
   // ── 檔案樹 ──
@@ -261,6 +314,8 @@ exports.activate = (ctx) => {
       if (r.status === 'written') await ctx.window.toast(`已寫入 ${r.file}`, 'success');
       else await ctx.window.toast(`${r.file} 是手寫的摘要，沒有覆蓋`, 'warn');
     }),
+    ctx.commands.register('mdBook.search', async () => { await ctx.window.openView('mdBook.main'); emit('ui:command', { cmd: 'search' }); }),
+    ctx.commands.register('mdBook.checkLinks', async () => { await ctx.window.openView('mdBook.main'); emit('ui:command', { cmd: 'checkLinks' }); }),
     ctx.settings.onDidChange((key) => {
       if (!String(key).startsWith('mdBook.')) return;
       settingsCache = null;

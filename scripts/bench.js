@@ -10,6 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Book } = require('../backend/book');
+const { SearchEngine } = require('../backend/search-engine');
 const S = require('../backend/summary');
 const MarkdownIt = require('markdown-it');
 const R = require('../ui/md-render');
@@ -48,7 +49,9 @@ function generate(dir, count) {
 
 function makeBook(root, dataDir) {
   const settings = { 'mdBook.exclude': 'node_modules, .git', 'mdBook.useGitignore': true, 'mdBook.summary.fileName': 'SUMMARY.md', 'mdBook.maxFiles': 50000 };
-  return new Book({ id: 'bench', root, name: 'bench' }, { dataDir, settings: () => settings, emit: () => {}, log: { info() {}, warn() {} } });
+  const b = new Book({ id: 'bench', root, name: 'bench' }, { dataDir, settings: () => settings, emit: () => {}, log: { info() {}, warn() {} } });
+  b.search.build = async () => {}; // 全文索引另外量（下面直接用 SearchEngine，和 worker 中執行的相同）
+  return b;
 }
 
 const TARGETS = {
@@ -58,6 +61,10 @@ const TARGETS = {
   oneFile: 200,
   render1mb: 50, // 第一屏只轉換開頭約 48 KB；加上繪製要在 150 ms 內
   incremental: 50,
+  indexBuild: 5000,
+  indexLoad: 500,
+  query: 100,
+  indexOne: 200,
 };
 
 (async () => {
@@ -113,6 +120,32 @@ const TARGETS = {
     changed = after.filter((c) => c.html !== null).length;
   });
 
+  // 全文索引（worker 中執行的同一份程式）
+  const idxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdbook-idx-'));
+  const ib = makeBook(root, idxDir);
+  await ib.open();
+  ib.unwatch();
+  const list = ib.mdList();
+  let eng = new SearchEngine({ root, dir: idxDir });
+  res.indexBuild = await time(() => eng.sync(list));
+  await eng.save();
+  const idxSize = fs.statSync(eng.file).size;
+  const heapIdx = process.memoryUsage().heapUsed;
+  eng = new SearchEngine({ root, dir: idxDir });
+  res.indexLoad = await time(async () => { await eng.load(); await eng.sync(list); });
+  const queries = ['使用說明', 'quick fox', 'API 參考', '"lazy dog 42"', 'require -fox'];
+  const qms = {};
+  for (const q of queries) { await eng.query(q); eng.lastQuery = null; qms[q] = await seq(async () => { eng.lastQuery = null; await eng.query(q); }); }
+  res.query = Math.max(...Object.values(qms));
+  res.regex = await seq(() => eng.query('/doc-\\d+7\\.md/'));
+  const t1 = list[1];
+  fs.appendFileSync(path.join(root, t1.rel), '\n\n獨一無二的詞彙\n');
+  const st1 = fs.statSync(path.join(root, t1.rel));
+  const list2 = list.map((x) => (x.rel === t1.rel ? { ...x, mtimeMs: st1.mtimeMs, size: st1.size } : x));
+  res.indexOne = await time(() => eng.sync(list2));
+  const hitOne = (await eng.query('獨一無二')).items.length;
+  fs.rmSync(idxDir, { recursive: true, force: true });
+
   const entries = new Map();
   for (let i = 0; i < 20000; i++) entries.set(`ch${i % 200}/doc-${i}.md`, { title: `文件 ${i}`, desc: '簡介', words: 100, mtimeMs: 0, h2: [] });
   const sumMs = await time(() => S.buildSummary({ bookName: 'x', entries }));
@@ -127,6 +160,11 @@ const TARGETS = {
     ['開啟 1 MB 文件：第一屏的轉換', res.render1mb, TARGETS.render1mb],
     ['1 MB 文件完整轉換（閒置時進行）', res.full1mb, null],
     ['1 MB 文件改一處後重新轉換（分割模式輸入）', res.incremental, null],
+    ['第一次建立全文索引（worker）', res.indexBuild, TARGETS.indexBuild],
+    ['載入索引存檔＋檢查變動', res.indexLoad, TARGETS.indexLoad],
+    ['有索引的搜尋，第一批結果（最慢的查詢）', res.query, TARGETS.query],
+    ['規則運算式逐檔比對，第一批', res.regex, null],
+    ['修改一個檔案後更新索引', res.indexOne, TARGETS.indexOne],
   ];
   console.log(`\n${count} 篇 Markdown，合計 ${(bytes / 1024 / 1024).toFixed(1)} MB；${os.platform()} ${os.arch()}，Node ${process.version}，每項取 ${runs} 次中位數\n`);
   console.log('| 項目 | 時間 | 目標 |\n|---|---|---|');
@@ -137,6 +175,7 @@ const TARGETS = {
     console.log(`| ${name} | ${fmt(ms)} | ${target ? `< ${fmt(target)}${over ? ' ⚠ 超過' : ''}` : '—'} |`);
   }
   console.log(`| 摘要組成（2 萬篇） | ${fmt(sumMs)} | — |`);
+  console.log(`\n查詢：${Object.entries(qms).map(([q, ms]) => `${q} ${fmt(ms)}`).join('、')}；索引存檔 ${(idxSize / 1024 / 1024).toFixed(1)} MB（gzip），heap ${(heapIdx / 1024 / 1024).toFixed(0)} MB；更新後找得到新詞：${hitOne ? '是' : '否'}`);
   console.log(`\n改一處後需要重繪的段落：${changed} / ${before.length}；記憶體 heap ${(mem.heapUsed / 1024 / 1024).toFixed(0)} MB、RSS ${(mem.rss / 1024 / 1024).toFixed(0)} MB`);
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   process.exit(failed ? 1 : 0);

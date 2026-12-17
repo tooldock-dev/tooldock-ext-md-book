@@ -23,6 +23,9 @@
             <button class="item" data-act="rebuildBook">重建摘要（清除暫存）</button>
             <button class="item" data-act="writeSummary">把摘要存到書中</button>
             <div class="sep"></div>
+            <button class="item" data-act="searchBook">搜尋與取代<span class="k">⇧⌘F</span></button>
+            <button class="item" data-act="checkLinks">檢查整本書的連結</button>
+            <div class="sep"></div>
             <button class="item" data-act="removeBook">從清單移除（不刪除檔案）</button>
           </div>
         </div>
@@ -30,6 +33,7 @@
       <div id="sideTabs" role="tablist">
         <button data-side="files" class="on" role="tab">檔案</button>
         <button data-side="summary" role="tab">摘要</button>
+        <button data-side="search" role="tab" title="搜尋整本書（⇧⌘F）">搜尋</button>
         <span class="sp"></span>
         <button class="ib sm" id="newFileBtn" title="新增 Markdown 檔案">＋</button>
         <button class="ib sm" id="collapseBtn" title="全部收合">⊟</button>
@@ -38,6 +42,24 @@
         <div id="filesPanel" class="panel">
           <div id="tree" tabindex="0" role="tree"><div class="vspace"></div><div class="vrows"></div></div>
           <div id="treeEmpty" class="faint" hidden></div>
+        </div>
+        <div id="searchPanel" class="panel" hidden>
+          <div class="sq-box">
+            <div class="sq-row">
+              <input id="sqInput" placeholder="搜尋整本書" spellcheck="false" autocomplete="off">
+              <button class="ib sm tog" id="sqCase" title="區分大小寫">Aa</button>
+              <button class="ib sm tog" id="sqWord" title="整個字"><u>ab</u></button>
+              <button class="ib sm tog" id="sqRegex" title="規則運算式">.*</button>
+              <button class="ib sm tog" id="sqRepToggle" title="取代">⇄</button>
+            </div>
+            <div id="sqRep" hidden>
+              <div class="sq-row"><input id="sqRepInput" placeholder="取代為（規則運算式可用 $1）" spellcheck="false" autocomplete="off"></div>
+              <div class="sq-row"><input id="sqInc" placeholder="只在這些路徑（guide/, api/）" spellcheck="false"><input id="sqExc" placeholder="排除路徑" spellcheck="false"></div>
+              <div class="sq-row"><button class="secondary sm" id="sqPreview" title="列出每一處（⌘Enter）">預覽</button><button class="sm" id="sqApply" disabled>取代勾選的</button><span class="sp"></span><button class="ghost sm" id="sqUndo" hidden>↶ 復原上一次</button></div>
+            </div>
+            <div id="sqInfo" class="faint"></div>
+          </div>
+          <div id="sqResults" tabindex="-1"></div>
         </div>
         <div id="summaryPanel" class="panel" hidden>
           <div id="summaryBar"><span id="summaryInfo" class="faint"></span><span class="sp"></span><button class="ghost sm" id="writeSummaryBtn" title="寫成書根目錄的 SUMMARY.md">存到書中</button></div>
@@ -127,7 +149,7 @@
           <div class="p2-body"><div class="p2-empty faint">點左側檔案樹、摘要或文件中的連結，在這裡開啟</div></div>
         </section>
       </div>
-      <div id="status"><span id="stLeft"></span><span class="sp"></span><span id="stRight"></span></div>
+      <div id="status"><span id="stLeft"></span><span id="stIndex" class="faint"></span><span class="sp"></span><span id="stRight"></span></div>
     </main>
   </div>
 
@@ -172,11 +194,13 @@
   <script src="tooldock://sdk/ui-sdk.js"></script>
   <script src="vendor/markdown-it.min.js"></script>
   <script src="md-core.js"></script>
+  <script src="search-core.js"></script>
   <script src="md-render.js"></script>
   <script src="editor-core.js"></script>
   <script src="editor.js"></script>
   <script src="tree.js"></script>
   <script src="app.js"></script>
+  <script src="search-panel.js"></script>
   <script src="pdf-view.js"></script>
 </body>
 </html>

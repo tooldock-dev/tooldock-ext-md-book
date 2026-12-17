@@ -14,8 +14,13 @@ const C = require('../ui/md-core');
 const { Ignorer } = require('./ignore');
 const { scanBook, pool } = require('./scan');
 const S = require('./summary');
+const SC = require('../ui/search-core');
+const { LinkGraph } = require('./links');
+const { SearchService } = require('./search');
 
-const CACHE_VERSION = 3; // 解析或摘要規則改變時加一，舊暫存自動作廢
+const CACHE_VERSION = 4; // 解析或摘要規則改變時加一，舊暫存自動作廢
+const MAX_LINKS = 1000; // 每篇最多記錄幾個連結
+const MAX_ANCHORS = 2000;
 const MAX_PARSE = 20 * 1024 * 1024; // 超過的 Markdown 不解析標題與簡介（照常列入摘要）
 const WATCH_DEBOUNCE = 300;
 const SAVE_DEBOUNCE = 2000;
@@ -29,11 +34,13 @@ async function writeAtomic(file, data) {
 
 /** 解析一篇 Markdown → 暫存的資訊 */
 async function parseFile(abs, st) {
-  const base = { mtimeMs: st.mtimeMs, size: st.size, title: null, desc: '', words: 0, h2: [], tags: [] };
+  const base = { mtimeMs: st.mtimeMs, size: st.size, title: null, desc: '', words: 0, h2: [], tags: [], lk: [], rf: [], an: [] };
   if (st.size > MAX_PARSE) return base;
   let text;
   try { text = await fs.promises.readFile(abs, 'utf8'); } catch { return base; }
-  const m = C.extractMeta(text, { maxLevel: 2 });
+  const m = C.extractMeta(text, { maxLevel: 6 });
+  // 連結與錨點（反向連結、斷掉的連結報告；不用再讀檔）
+  const L = SC.extractLinks(text, { max: MAX_LINKS });
   return {
     ...base,
     title: m.title,
@@ -41,6 +48,9 @@ async function parseFile(abs, st) {
     words: m.words,
     tags: m.tags,
     h2: m.headings.filter((h) => h.level === 2).slice(0, 30).map((h) => ({ t: h.text, s: h.slug })),
+    lk: L.links.map((x) => [x.href, x.line]),
+    rf: L.refs.map((x) => [x.path, x.hash, x.line]),
+    an: m.headings.slice(0, MAX_ANCHORS).map((h) => h.slug),
   };
 }
 
@@ -67,7 +77,35 @@ class Book {
     this.watchTimer = null;
     this.saveTimer = null;
     this.disposed = false;
+    /** @type {LinkGraph | null} 連結圖（有變動時作廢，用到時重建） */
+    this.graph = null;
+    this.search = new SearchService({
+      bookId: this.id,
+      root: this.root,
+      dir: this.dir,
+      list: () => this.mdList(),
+      onProgress: (p) => this.env.emit('index:progress', { bookId: this.id, ...p }),
+      log: env.log,
+    });
     this.makeIgnorer();
+  }
+
+  /** 要建立索引的 Markdown：[{ rel, mtimeMs, size, title, tags }]（依路徑排序） */
+  mdList() {
+    const out = [];
+    for (const [rel, m] of this.meta) out.push({ rel, mtimeMs: m.mtimeMs, size: m.size, title: m.title || '', tags: m.tags || [] });
+    return out.sort((a, b) => C.naturalCompare(a.rel, b.rel));
+  }
+
+  links() {
+    if (!this.graph) this.graph = new LinkGraph(this);
+    return this.graph;
+  }
+
+  /** Markdown 有變動：連結圖作廢、索引稍後更新 */
+  mdChanged() {
+    this.graph = null;
+    this.search.touch();
   }
 
   get opts() {
@@ -123,7 +161,9 @@ class Book {
   }
 
   async clearCache() {
+    await this.search.stop().catch(() => {});
     await fs.promises.rm(this.dir, { recursive: true, force: true });
+    this.graph = null;
     this.files = new Map();
     this.meta = new Map();
     this.summary = { markdown: '', order: [], source: 'auto', generatedAt: 0 };
@@ -138,6 +178,8 @@ class Book {
     this.ready = this.refresh();
     this.watch();
     if (!cached) await this.ready;
+    // 背景建立或更新全文索引（worker thread，不影響閱讀）
+    this.ready.then(() => { if (!this.disposed) return this.search.build(); }).catch((err) => this.env.log.warn(`索引建立失敗：${err.message}`));
     this.env.log.info(`開啟「${this.name}」：${cached ? '暫存' : '完整走訪'} ${Date.now() - t0} ms，${this.meta.size} 篇`);
     return this.snapshot();
   }
@@ -189,6 +231,7 @@ class Book {
           await this.parseMany(changed);
           if (this.disposed) return;
           const summaryChanged = this.rebuildSummary();
+          if (changed.length || removed.length) this.mdChanged();
           if (filesChanged || summaryChanged) {
             this.scheduleSave();
             this.env.emit('book:changed', { bookId: this.id, full: true, files: [...changed, ...removed], snapshot: this.snapshot() });
@@ -312,6 +355,7 @@ class Book {
       changedFiles.push(rel);
     }
     if (needFull) { await this.refresh(); return; }
+    if (changedFiles.some((rel) => C.fileKind(rel) === 'md' || !this.files.has(rel))) this.mdChanged();
     const summaryChanged = changedFiles.length ? this.rebuildSummary() : false;
     if (changedFiles.length) this.scheduleSave();
     if (changedFiles.length || dirs.size) {
@@ -353,6 +397,7 @@ class Book {
     this.disposed = true;
     this.unwatch();
     if (this.saveTimer) await this.saveCache().catch(() => {});
+    await this.search.dispose().catch(() => {});
   }
 }
 
