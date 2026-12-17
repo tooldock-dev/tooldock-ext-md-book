@@ -32,7 +32,7 @@
     if (MD_EXTS.includes(e)) return 'md';
     if (IMAGE_EXTS.includes(e)) return 'image';
     if (e === 'pdf') return 'pdf';
-    if (TEXT_EXTS.includes(e) || /^(dockerfile|makefile|license|changelog|\.gitignore|\.editorconfig)$/i.test(String(name || '').split('/').pop())) return 'text';
+    if (TEXT_EXTS.includes(e) || /^(dockerfile|makefile|license|changelog)$/i.test(String(name || '').split('/').pop())) return 'text';
     return 'other';
   }
 

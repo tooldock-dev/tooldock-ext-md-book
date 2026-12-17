@@ -88,7 +88,7 @@ test('標題中的 HTML 註解不算進標題與錨點', () => {
 
 test('純文字路徑：找出片段並對到書中的檔案', () => {
   const refs = C.findPathRefs('見 design/design.md、`rules.md`、http://x.com/a.md、file:///a/b.md、v1.2.md、a.md#標題、manifest.yaml');
-  assert.deepEqual(refs.map((r) => r.path), ['design/design.md', 'rules.md', 'v1.2.md', 'a.md']);
+  assert.deepEqual(refs.map((r) => r.path), ['design/design.md', 'rules.md', 'v1.2.md', 'a.md', 'manifest.yaml']); // yaml 是文字檔，也會連結
   assert.equal(refs[3].hash, '標題');
   const files = ['m/design/design.md', 'm/spec/rules.md', 'a/legacy.md', 'm/analysis/legacy.md', 'm/v/ev/1.png', 'm/v/report.md'];
   const set = new Set(files);
