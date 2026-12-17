@@ -1,0 +1,64 @@
+{
+  "name": "md-book",
+  "version": "0.1.0",
+  "description": "以資料夾閱讀 Markdown 文件集：檔案樹、摘要入口文件、文件間連結、圖片與 PDF 檢視、編輯預覽、中文全文搜尋與整本書取代",
+  "main": "backend/index.js",
+  "private": true,
+  "scripts": {
+    "dev": "tooldock-ext dev",
+    "debug": "tooldock-ext dev --inspect",
+    "validate": "tooldock-ext validate",
+    "pack": "tooldock-ext pack",
+    "install-local": "tooldock-ext install"
+  },
+  "tooldock": {
+    "id": "md-book",
+    "displayName": "MD Book",
+    "description": "以資料夾閱讀 Markdown 文件集：檔案樹、摘要入口文件、文件間連結、圖片與 PDF 檢視、編輯預覽、中文全文搜尋與整本書取代",
+    "icon": "📚",
+    "engine": "^1.7.0",
+    "activationEvents": [],
+    "contributes": {
+      "views": [
+        {
+          "id": "mdBook.main",
+          "title": "MD Book",
+          "icon": "📚",
+          "entry": "ui/index.html"
+        }
+      ],
+      "commands": [
+        {
+          "id": "mdBook.hello",
+          "title": "MD Book：打招呼"
+        }
+      ],
+      "configuration": {
+        "mdBook.greeting": {
+          "type": "string",
+          "default": "哈囉",
+          "title": "問候語",
+          "description": "後端回覆時使用的問候語"
+        }
+      },
+      "lifecycle": {
+        "app:before-quit": "onBeforeQuit"
+      }
+    }
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "tooldock-cli": "^1.1.0",
+    "tooldock-types": "^1.0.0",
+    "@types/node": "^22.0.0"
+  },
+  "keywords": [
+    "tooldock",
+    "markdown",
+    "mdbook",
+    "book",
+    "reader",
+    "search",
+    "summary"
+  ]
+}
