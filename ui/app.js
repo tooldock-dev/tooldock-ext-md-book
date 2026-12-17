@@ -1,52 +1,1658 @@
-// @ts-check
-/** MD Book：畫面（可改用任何前端框架，打包後的檔案放在 ui/ 即可） */
+/**
+ * MD Book 畫面。
+ * 效能原則（設計文件〈效能設計〉）：先顯示暫存、背景補齊；只做看得到的部分（虛擬檔案樹、分段繪製、
+ * 圖片與程式碼上色進入可視範圍才處理）；編輯器第一次編輯才載入；輸入時只重繪變動的段落。
+ * pdf-view.js 依賴這裡的全域：$、$$、td、st、ask、fail、fmtSize、updateStatusBar
+ */
+'use strict';
+
 const td = window.tooldock;
+const C = window.MdCore;
+const hljs = window.hljs;
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (s) => td.escape(s);
+const mdr = window.MdRender.create(window.markdownit);
 
-/** @template {HTMLElement} T @param {string} sel @returns {T} */
-const $ = (sel) => /** @type {T} */ (document.querySelector(sel));
+/* ───────────── 狀態 ───────────── */
 
-/** @typedef {{ id: string, text: string, createdAt: number }} Note */
+const st = {
+  settings: {},
+  books: [],
+  bookId: null,
+  book: null, // book.open 的結果：{ name, root, files, titles, summary, truncated }
+  fileSet: new Set(),
+  dirSet: new Set(),
+  watching: true,
+  tabs: [],
+  active: null, // 目前分頁的 id
+  side: 'files',
+  seq: 0,
+};
 
-/** @param {Note[]} notes */
-function renderNotes(notes) {
-  const list = $('#notes');
-  list.innerHTML = notes.length
-    ? notes.map((n) => `<li>
-        <span>${td.escape(n.text)}</span>
-        <time>${new Date(n.createdAt).toLocaleString('zh-TW', { hour12: false })}</time>
-        <button class="danger" data-id="${n.id}">刪除</button>
-      </li>`).join('')
-    : '<li class="faint">還沒有筆記</li>';
+const setting = (k, d) => (st.settings[k] === undefined || st.settings[k] === null || st.settings[k] === '' ? d : st.settings[k]);
+
+/* ───────────── 共用小工具 ───────────── */
+
+function fmtSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-$('#greet').addEventListener('click', async () => {
-  /** @type {HTMLInputElement} */
-  const input = $('#name');
-  $('#greeting').textContent = await td.invoke('greet', input.value);
-});
+const errMsg = (err) => (err && err.message) || String(err);
+function fail(err) { console.warn(err); td.toast(errMsg(err), 'error'); }
+const toast = (m, type = 'info') => td.toast(m, type);
 
-$('#add').addEventListener('click', async () => {
-  /** @type {HTMLInputElement} */
-  const input = $('#note');
-  try {
-    await td.invoke('addNote', input.value); // 畫面會由 notesChanged 事件更新
-    input.value = '';
-  } catch (err) {
-    td.toast(err instanceof Error ? err.message : String(err), 'warn');
+function debounce(fn, ms) {
+  let t = 0;
+  const f = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), typeof ms === 'function' ? ms() : ms); };
+  f.cancel = () => clearTimeout(t);
+  return f;
+}
+
+const idle = window.requestIdleCallback ? (fn) => window.requestIdleCallback(fn, { timeout: 200 }) : (fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 16);
+
+/** 輸入對話框（不用瀏覽器的 prompt，避免卡住畫面）；取消回傳 null */
+function ask(title, value = '', { secret = false, validate, selectBase = false } = {}) {
+  const box = $('#modal');
+  const form = $('#modalForm');
+  const input = $('.m-input', form);
+  const err = $('.m-err', form);
+  $('.m-title', form).textContent = title;
+  input.type = secret ? 'password' : 'text';
+  input.value = value;
+  err.textContent = '';
+  box.hidden = false;
+  input.focus();
+  if (selectBase) {
+    const slash = value.lastIndexOf('/') + 1;
+    const dot = value.lastIndexOf('.');
+    input.setSelectionRange(slash, dot > slash ? dot : value.length);
+  } else input.select();
+  return new Promise((resolve) => {
+    const done = (v) => { box.hidden = true; form.onsubmit = null; $('[data-m=cancel]', form).onclick = null; box.onkeydown = null; resolve(v); };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const v = input.value;
+      const msg = validate ? validate(v) : '';
+      if (msg) { err.textContent = msg; return; }
+      done(v);
+    };
+    $('[data-m=cancel]', form).onclick = () => done(null);
+    box.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+  });
+}
+
+async function confirmBox(message, detail, buttons) {
+  const r = await td.dialog.message({ type: 'question', message, detail, buttons, defaultId: 0, cancelId: buttons.length - 1 });
+  return r.response;
+}
+
+/** 從 from 所在資料夾到 to 的相對路徑（Markdown 連結用） */
+function relPath(fromRel, toRel) {
+  const a = C.dirOf(fromRel).split('/').filter(Boolean);
+  const b = toRel.split('/');
+  let i = 0;
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+  return [...a.slice(i).map(() => '..'), ...b.slice(i)].join('/');
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
   }
-});
+}
 
-$('#notes').addEventListener('click', (e) => {
-  const btn = /** @type {HTMLElement} */ (e.target).closest('button[data-id]');
-  if (btn instanceof HTMLElement) td.invoke('removeNote', btn.dataset.id);
-});
+/* ───────────── 程式碼上色（語言延遲載入） ───────────── */
 
-$('#export').addEventListener('click', async () => {
-  const file = await td.invoke('exportNotes');
-  if (file) td.toast(`已匯出到 ${file}`, 'success');
-});
+const LANG_ALIAS = {
+  js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', tsx: 'typescript',
+  html: 'xml', vue: 'xml', svg: 'xml', golang: 'go', 'c#': 'csharp', cs: 'csharp', 'c++': 'cpp', kt: 'kotlin', rs: 'rust',
+  ps1: 'powershell', ps: 'powershell', yml: 'yaml', toml: 'ini', py: 'python', rb: 'ruby', md: 'markdown', bat: 'dos', cmd: 'dos',
+  sh: 'bash', shell: 'bash', zsh: 'bash', console: 'bash', dockerfile: 'dockerfile', jsonc: 'json', h: 'c', hpp: 'cpp',
+};
+const LANG_DEPS = { xml: ['css', 'javascript'], php: ['xml', 'css', 'javascript'], markdown: ['xml'], typescript: ['javascript'] };
+const langLoads = new Map();
 
-// 後端 ctx.ui.emit('notesChanged', notes) 推送的事件
-td.on('notesChanged', renderNotes);
+function ensureLang(id) {
+  if (!id || id === 'plaintext' || id === 'text') return Promise.resolve(false);
+  if (hljs.getLanguage(id)) return Promise.resolve(true);
+  if (!/^[a-z0-9-]+$/.test(id)) return Promise.resolve(false);
+  if (!langLoads.has(id)) {
+    langLoads.set(id, (async () => {
+      try {
+        const m = await import(`../node_modules/highlight.js/es/languages/${id}.js`);
+        hljs.registerLanguage(id, m.default);
+        await Promise.all((LANG_DEPS[id] || []).map(ensureLang));
+        return true;
+      } catch { return false; }
+    })());
+  }
+  return langLoads.get(id);
+}
 
-td.invoke('listNotes').then(renderNotes);
+async function highlightPre(pre) {
+  const code = pre.firstElementChild;
+  if (!code || code.dataset.hl) return;
+  code.dataset.hl = '1';
+  const raw = (code.dataset.lang || '').toLowerCase();
+  if (!raw) return;
+  const id = LANG_ALIAS[raw] || raw;
+  if (!(await ensureLang(id))) return;
+  if (code.textContent.length > 200000) return;
+  try { code.innerHTML = hljs.highlight(code.textContent, { language: id, ignoreIllegals: true }).value; } catch { /* 維持純文字 */ }
+}
+
+/* ───────────── 預覽（分段繪製、增量更新） ───────────── */
+
+const FIRST_CHUNKS = 3; // 第一次繪製時同步放進畫面的段數，其餘閒置時補上
+
+class Preview {
+  /** @param {{ rel: string }} ctxDoc 連結解析的基準文件 */
+  constructor(ctxDoc, scroll, art) {
+    this.ctx = ctxDoc;
+    this.scroll = scroll;
+    this.art = art;
+    this.chunks = []; // { key, el, line }
+    this.gen = 0;
+    this.complete = true;
+    this.waiters = [];
+    this.lineMap = null;
+    this.headEls = null;
+    this.io = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        this.io.unobserve(en.target);
+        if (en.target.tagName === 'IMG') loadImage(en.target, this.ctx);
+        else highlightPre(en.target);
+      }
+    }, { root: scroll, rootMargin: '150% 0px' });
+  }
+
+  /** 轉換並更新畫面；只替換 key 改變的段落 */
+  render(text) {
+    const gen = ++this.gen;
+    // 第一次開啟大文件：先轉換開頭一段顯示，完整的轉換在閒置時進行（分段的位置由內容決定，前面的段落會沿用）
+    if (!this.chunks.some((c) => c.el)) {
+      const head = window.MdRender.firstScreen(text);
+      if (head !== null) {
+        this.apply(mdr.renderChunks(head), gen, true);
+        this.complete = false;
+        idle(() => { if (gen === this.gen) { this.gen++; this.apply(mdr.renderChunks(text, this.knownKeys()), this.gen, false); } });
+        return;
+      }
+    }
+    this.apply(mdr.renderChunks(text, this.knownKeys()), gen, !this.chunks.some((c) => c.el));
+  }
+
+  knownKeys() { return new Set(this.chunks.filter((c) => c.el).map((c) => c.key)); }
+
+  apply(next, gen, initial) {
+    this.lineMap = null;
+    this.headEls = null;
+    // 第一次繪製還沒補完的段落不在畫面上，不能沿用
+    const old = this.chunks.filter((c) => c.el);
+    let p = 0;
+    while (p < old.length && p < next.length && old[p].key === next[p].key) p++;
+    let s = 0;
+    while (s < old.length - p && s < next.length - p && old[old.length - 1 - s].key === next[next.length - 1 - s].key) s++;
+    const before = s ? old[old.length - s].el : null;
+    // 中間被替換的段落：key 相同的（例如段落移動）沿用原本的元素
+    const pool = new Map();
+    for (const c of old.slice(p, old.length - s)) { if (!pool.has(c.key)) pool.set(c.key, []); pool.get(c.key).push(c.el); }
+    const middle = next.slice(p, next.length - s).map((c) => {
+      const reuse = pool.get(c.key);
+      return { ...c, el: reuse && reuse.length ? reuse.shift() : null };
+    });
+    for (const els of pool.values()) for (const el of els) el.remove();
+    const kept = [...old.slice(0, p), ...middle, ...old.slice(old.length - s)];
+    for (let i = 0; i < kept.length; i++) kept[i].line = next[i].line;
+    this.chunks = kept;
+    const make = (c) => {
+      if (c.el) return c.el;
+      const el = document.createElement('div');
+      el.className = 'chunk';
+      el.innerHTML = c.html || '';
+      c.el = el;
+      c.html = null;
+      c.fresh = true;
+      return el;
+    };
+    const insertNow = initial && middle.length > FIRST_CHUNKS ? middle.slice(0, FIRST_CHUNKS) : middle;
+    const frag = document.createDocumentFragment();
+    for (const c of insertNow) frag.append(make(c));
+    this.art.insertBefore(frag, before);
+    for (const c of insertNow) if (c.fresh) { c.fresh = false; this.process(c.el); }
+    for (const c of kept) if (c.el) c.el.dataset.l0 = c.line;
+    if (insertNow.length === middle.length) { this.finish(); return; }
+    // 其餘段落在閒置時補上，第一屏不必等整份文件
+    this.complete = false;
+    let i = insertNow.length;
+    const step = (dl) => {
+      if (gen !== this.gen) return;
+      const f = document.createDocumentFragment();
+      const added = [];
+      do {
+        const c = middle[i++];
+        f.append(make(c));
+        c.el.dataset.l0 = c.line;
+        if (c.fresh) { c.fresh = false; added.push(c.el); }
+      } while (i < middle.length && dl.timeRemaining() > 2);
+      this.art.insertBefore(f, before);
+      for (const el of added) this.process(el);
+      if (i < middle.length) idle(step);
+      else this.finish();
+    };
+    idle(step);
+  }
+
+  finish() {
+    this.complete = true;
+    this.lineMap = null;
+    this.headEls = null;
+    const w = this.waiters.splice(0);
+    for (const fn of w) fn();
+  }
+
+  /** 全部段落都放進畫面後執行（捲到錨點、搜尋用） */
+  whenComplete(fn) { if (this.complete) fn(); else this.waiters.push(fn); }
+
+  /** 一段新放進畫面的內容：圖片、程式碼延遲處理；標示斷掉的連結 */
+  process(el) {
+    for (const img of el.querySelectorAll('img[data-local], img[data-remote]')) this.io.observe(img);
+    for (const pre of el.querySelectorAll('pre > code[data-lang]')) if (pre.dataset.lang) this.io.observe(pre.parentElement);
+    for (const a of el.querySelectorAll('a[data-href]')) markLink(a, this.ctx.rel);
+  }
+
+  /** 最上層區塊與它的原始行號（捲動同步用），依位置排序 */
+  blocks() {
+    if (!this.lineMap) {
+      const out = [];
+      for (const c of this.chunks) {
+        if (!c.el) continue;
+        for (const b of c.el.children) {
+          const rel = Number(b.dataset.line);
+          if (rel) out.push({ line: c.line + rel - 1, el: b });
+        }
+      }
+      this.lineMap = out;
+    }
+    return this.lineMap;
+  }
+
+  headings() {
+    if (!this.headEls) this.headEls = $$('h1[id], h2[id], h3[id], h4[id]', this.art);
+    return this.headEls;
+  }
+
+  /** 原始行號（可以有小數）→ 捲到對應的位置 */
+  scrollToLine(lineF) {
+    const bl = this.blocks();
+    if (!bl.length) return;
+    let lo = 0;
+    let hi = bl.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bl[m].line <= lineF) lo = m; else hi = m - 1; }
+    const a = bl[lo];
+    const b = bl[lo + 1];
+    let y = a.el.offsetTop;
+    if (b && b.line > a.line && lineF > a.line) y += (b.el.offsetTop - a.el.offsetTop) * Math.min(1, (lineF - a.line) / (b.line - a.line));
+    this.scroll.scrollTop = Math.max(0, y - 8);
+  }
+
+  /** 目前捲動位置 → 原始行號（可以有小數） */
+  lineAtTop() {
+    const bl = this.blocks();
+    if (!bl.length) return 1;
+    const y = this.scroll.scrollTop + 8;
+    let lo = 0;
+    let hi = bl.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bl[m].el.offsetTop <= y) lo = m; else hi = m - 1; }
+    const a = bl[lo];
+    const b = bl[lo + 1];
+    if (!b || y <= a.el.offsetTop) return a.line;
+    const span = b.el.offsetTop - a.el.offsetTop;
+    return a.line + (span > 0 ? ((y - a.el.offsetTop) / span) * (b.line - a.line) : 0);
+  }
+
+  scrollToAnchor(hash) {
+    this.whenComplete(() => {
+      const id = String(hash || '');
+      const el = id && (this.art.querySelector(`[id="${CSS.escape(id)}"]`) || this.art.querySelector(`[id="${CSS.escape(id.toLowerCase())}"]`));
+      if (el) this.scroll.scrollTop = Math.max(0, el.offsetTop - 8);
+      else if (id) toast(`找不到標題：#${id}`, 'warn');
+    });
+  }
+
+  destroy() { this.gen++; this.io.disconnect(); }
+}
+
+/** 本機連結：標示找不到的檔案 */
+function markLink(a, fromRel) {
+  const r = C.resolveLink(fromRel, a.getAttribute('data-href'));
+  if (r.type === 'outside') { a.classList.add('broken'); a.title = '這個連結不在書的資料夾內'; return; }
+  if (r.type !== 'local') return;
+  a.title = r.path + (r.hash ? `#${r.hash}` : '');
+  const kind = C.fileKind(r.path);
+  if (kind === 'other' || !st.book) return;
+  if (!st.fileSet.has(r.path) && !st.dirSet.has(r.path)) {
+    a.classList.add('broken');
+    a.title = `找不到：${r.path}（或在排除的資料夾中）`;
+  }
+}
+
+/** 文件中的圖片：本機圖片由後端讀成 data: URL；網路圖片依設定 */
+function loadImage(img, ctxDoc) {
+  if (img.dataset.remote) {
+    if (setting('mdBook.allowRemoteImages', false)) { img.src = img.dataset.remote; return; }
+    const span = document.createElement('a');
+    span.className = 'img-note';
+    span.textContent = `🌐 網路圖片未載入：${img.alt || img.dataset.remote}`;
+    span.title = `${img.dataset.remote}\n（設定「載入網路圖片」可以直接顯示）`;
+    span.dataset.ext = '1';
+    span.setAttribute('href', img.dataset.remote);
+    img.replaceWith(span);
+    return;
+  }
+  const r = C.resolveLink(ctxDoc.rel, img.dataset.local);
+  const note = (msg) => { const s = document.createElement('span'); s.className = 'img-note'; s.textContent = `🖼 ${msg}`; img.replaceWith(s); };
+  if (r.type !== 'local') { note(`圖片不在書的資料夾內：${img.dataset.local}`); return; }
+  const kind = C.fileKind(r.path);
+  if (kind === 'pdf') {
+    const a = document.createElement('a');
+    a.className = 'pdf-card';
+    a.dataset.href = img.dataset.local;
+    a.textContent = `📕 ${img.alt || C.baseName(r.path)}`;
+    a.title = r.path;
+    img.replaceWith(a);
+    return;
+  }
+  if (kind !== 'image') { note(`不是圖片：${img.dataset.local}`); return; }
+  img.dataset.path = r.path;
+  td.invoke('asset.image', st.bookId, r.path).then((res) => { img.src = res.url; }, (err) => note(errMsg(err)));
+}
+
+/* ───────────── 文件 ───────────── */
+
+/** Markdown 文件：閱讀／分割／編輯 */
+class MdDoc {
+  constructor(tab, rel, data, { mode } = {}) {
+    this.tab = tab;
+    this.id = tab.id;
+    this.kind = 'md';
+    this.rel = rel;
+    this.bookId = st.bookId;
+    this.text = data.text;
+    this.eol = data.eol;
+    this.bom = data.bom;
+    this.mtimeMs = data.mtimeMs;
+    this.size = data.size;
+    this.dirty = false;
+    this.words = C.wordCount(data.text);
+    this.editor = null;
+    this.editorLoading = null;
+    this.previewStale = false;
+    this.syncLock = '';
+    this.el = document.createElement('div');
+    this.el.className = 'view md-view';
+    this.el.innerHTML = '<div class="ed-pane"></div><div class="split-handle"></div>'
+      + '<div class="pv-pane"><div class="md-scroll" tabindex="-1"><article class="md-doc"></article><nav class="doc-foot"></nav></div></div>';
+    this.edPane = $('.ed-pane', this.el);
+    this.scroll = $('.md-scroll', this.el);
+    this.art = $('.md-doc', this.el);
+    this.preview = new Preview(this, this.scroll, this.art);
+    this.el.style.setProperty('--split', `${localStorage.getItem('mdbook:split') || 50}%`);
+    this.scroll.addEventListener('scroll', () => this.onPreviewScroll(), { passive: true });
+    this.art.addEventListener('click', (e) => onDocClick(e, this));
+    $('.doc-foot', this.el).addEventListener('click', (e) => onDocClick(e, this));
+    bindSplitHandle(this);
+    this.mode = mode || setting('mdBook.defaultMode', 'read');
+    this.preview.render(this.text);
+    this.renderFoot();
+    this.applyMode();
+  }
+
+  get name() { return C.baseName(this.rel); }
+
+  getText() { return this.editor ? this.editor.getText() : this.text; }
+
+  async ensureEditor() {
+    if (this.editor) return this.editor;
+    if (!this.editorLoading) {
+      this.edPane.innerHTML = '<div class="ed-loading">正在載入編輯器…</div>';
+      this.editorLoading = window.MdEditor.Editor.create(this.edPane, this.text, {
+        fontSize: Number(setting('mdBook.editor.fontSize', 14)),
+        lineNumbers: setting('mdBook.editor.lineNumbers', true) !== false,
+        wrap: setting('mdBook.editor.wordWrap', true) !== false,
+        onChange: () => this.onEdit(),
+        onScroll: () => this.onEditorScroll(),
+        onSelection: () => { if (this.id === st.active) { updateStatusBar(); updateToolState(); } },
+      }).then((ed) => {
+        $('.ed-loading', this.edPane)?.remove();
+        this.editor = ed;
+        return ed;
+      }, (err) => {
+        this.editorLoading = null;
+        this.edPane.innerHTML = `<div class="ed-loading err">${esc(errMsg(err))}</div>`;
+        throw err;
+      });
+    }
+    return this.editorLoading;
+  }
+
+  async setMode(mode) {
+    if (mode !== 'read') {
+      try { await this.ensureEditor(); } catch (err) { fail(err); return; }
+    }
+    const prev = this.mode;
+    // 切換時保留閱讀位置：以原始行號對應
+    let line = null;
+    if (prev === 'edit' && this.editor) { const t = this.editor.topLine(); line = t.line + t.frac; } else if (prev !== 'edit') line = this.preview.lineAtTop();
+    this.mode = mode;
+    if (mode !== 'edit' && this.previewStale) this.refreshPreview();
+    this.applyMode();
+    if (line != null) {
+      requestAnimationFrame(() => {
+        if (mode === 'edit' || mode === 'split') this.editor && this.editor.scrollToFraction(Math.floor(line), line % 1);
+        if (mode !== 'edit') this.preview.whenComplete(() => this.preview.scrollToLine(line));
+      });
+    }
+    if (mode !== 'read' && this.editor) this.editor.focus();
+    saveSession();
+  }
+
+  applyMode() {
+    this.el.classList.toggle('mode-read', this.mode === 'read');
+    this.el.classList.toggle('mode-split', this.mode === 'split');
+    this.el.classList.toggle('mode-edit', this.mode === 'edit');
+    if (this.id === st.active) syncChrome();
+  }
+
+  onEdit() {
+    this.checkDirty();
+    if (this.mode === 'split') this.schedulePreview();
+    else this.previewStale = true;
+    this.scheduleOutline();
+  }
+
+  checkDirty = debounce(() => {
+    const d = !!this.editor && this.editor.isDirty();
+    if (d !== this.dirty) { this.dirty = d; renderTabs(); updateKeepAlive(); }
+  }, 150);
+
+  schedulePreview = debounce(() => this.refreshPreview(), () => (this.editor && this.editor.length > 200000 ? 150 : 40));
+
+  scheduleOutline = debounce(() => {
+    this.words = C.wordCount(this.getText());
+    if (this.id === st.active) { renderOutline(); updateStatusBar(); }
+  }, 300);
+
+  refreshPreview() {
+    this.previewStale = false;
+    this.preview.render(this.getText());
+    if (this.id === st.active) renderOutline();
+  }
+
+  onEditorScroll() {
+    if (this.mode !== 'split' || this.syncLock === 'pv') return;
+    if (this.rafEd) return;
+    this.rafEd = requestAnimationFrame(() => {
+      this.rafEd = 0;
+      const t = this.editor.topLine();
+      this.syncLock = 'ed';
+      this.preview.scrollToLine(t.line + t.frac);
+      clearTimeout(this.lockTimer);
+      this.lockTimer = setTimeout(() => { this.syncLock = ''; }, 80);
+    });
+  }
+
+  onPreviewScroll() {
+    if (this.rafPv) return;
+    this.rafPv = requestAnimationFrame(() => {
+      this.rafPv = 0;
+      if (this.id === st.active) markOutline(this);
+      saveSessionSoon();
+      if (this.mode !== 'split' || this.syncLock === 'ed' || !this.editor) return;
+      const l = this.preview.lineAtTop();
+      this.syncLock = 'pv';
+      this.editor.scrollToFraction(Math.floor(l), l % 1);
+      clearTimeout(this.lockTimer);
+      this.lockTimer = setTimeout(() => { this.syncLock = ''; }, 80);
+    });
+  }
+
+  /** 閱讀模式底部：摘要中的上一篇／下一篇 */
+  renderFoot() {
+    const foot = $('.doc-foot', this.el);
+    const order = (st.book && st.book.summary && st.book.summary.order) || [];
+    const i = order.indexOf(this.rel);
+    if (i < 0) { foot.innerHTML = ''; return; }
+    const link = (rel, cls, k) => {
+      if (!rel) return '<span class="sp"></span>';
+      const t = (st.book.titles && st.book.titles[rel]) || C.titleFromName(C.baseName(rel));
+      return `<a class="${cls}" data-goto="${esc(rel)}"><span class="k">${k}</span>${esc(t)}</a>`;
+    };
+    foot.innerHTML = link(order[i - 1], 'prev', '← 上一篇') + link(order[i + 1], 'next', '下一篇 →');
+  }
+
+  /** 從磁碟重新載入（外部修改） */
+  setText(data) {
+    this.text = data.text;
+    this.eol = data.eol;
+    this.bom = data.bom;
+    this.mtimeMs = data.mtimeMs;
+    this.size = data.size;
+    this.words = C.wordCount(data.text);
+    if (this.editor) { this.editor.replaceAll(data.text); this.editor.markSaved(); }
+    this.dirty = false;
+    this.previewStale = false;
+    this.preview.render(data.text);
+    if (this.id === st.active) { renderOutline(); renderTabs(); }
+  }
+
+  scrollState() {
+    if (this.mode === 'edit' && this.editor) { const t = this.editor.topLine(); return { line: t.line + t.frac }; }
+    return { line: this.preview.lineAtTop() };
+  }
+
+  restoreScroll(s) {
+    if (!s || !s.line) return;
+    this.preview.whenComplete(() => this.preview.scrollToLine(s.line));
+    if (this.editor && this.mode !== 'read') this.editor.scrollToFraction(Math.floor(s.line), s.line % 1);
+  }
+
+  goAnchor(hash) {
+    if (this.mode === 'edit') {
+      const h = C.extractMeta(this.getText()).headings.find((x) => x.slug === hash);
+      if (h && this.editor) this.editor.scrollToLine(h.line, { select: true });
+      return;
+    }
+    this.preview.scrollToAnchor(hash);
+  }
+
+  info() {
+    const parts = [];
+    if (this.editor && this.mode !== 'read') {
+      const c = this.editor.cursorInfo();
+      parts.push(`第 ${c.line} 行，第 ${c.col} 欄${c.selected ? `（已選取 ${c.selected}）` : ''}${c.cursors > 1 ? `，${c.cursors} 個游標` : ''}`);
+    }
+    parts.push(`${this.words.toLocaleString()} 字`);
+    parts.push(this.eol === '\r\n' ? 'CRLF' : 'LF');
+    parts.push(this.bom ? 'UTF-8 BOM' : 'UTF-8');
+    return parts.join(' · ');
+  }
+
+  show() { this.el.hidden = false; }
+  hide() { this.el.hidden = true; }
+  destroy() {
+    this.preview.destroy();
+    if (this.editor) this.editor.destroy();
+    this.checkDirty.cancel();
+    this.schedulePreview.cancel();
+    this.el.remove();
+  }
+}
+
+/** 圖片 */
+class ImageDoc {
+  constructor(tab, rel) {
+    this.tab = tab;
+    this.id = tab.id;
+    this.kind = 'image';
+    this.rel = rel;
+    this.bookId = st.bookId;
+    this.dirty = false;
+    this.el = document.createElement('div');
+    this.el.className = 'view img-view fit';
+    this.el.innerHTML = '<div class="img-bar"><span class="faint nm"></span><span class="sp"></span><button class="ghost sm" data-a="fit">實際大小</button>'
+      + '<button class="ghost sm" data-a="ext">用預設應用程式開啟</button></div><div class="img-scroll" tabindex="-1"><div class="img-box"><img alt=""></div></div>';
+    $('.nm', this.el).textContent = rel;
+    this.img = $('img', this.el);
+    this.el.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-a]');
+      if (!a) return;
+      if (a.dataset.a === 'fit') {
+        const fit = this.el.classList.toggle('fit');
+        a.textContent = fit ? '實際大小' : '符合視窗';
+      } else td.invoke('file.openExternal', st.bookId, this.rel).catch(fail);
+    });
+    this.load();
+  }
+
+  get name() { return C.baseName(this.rel); }
+  async load() {
+    try {
+      const r = await td.invoke('asset.image', st.bookId, this.rel);
+      this.img.src = r.url;
+      this.size = r.size;
+      this.img.onload = () => { if (this.id === st.active) updateStatusBar(); };
+    } catch (err) {
+      $('.img-box', this.el).innerHTML = `<div class="img-msg"><div class="t">${esc(errMsg(err))}</div></div>`;
+    }
+  }
+
+  info() {
+    const dims = this.img.naturalWidth ? `${this.img.naturalWidth} × ${this.img.naturalHeight}` : '';
+    return [dims, this.size ? fmtSize(this.size) : ''].filter(Boolean).join(' · ');
+  }
+
+  scrollState() { return null; }
+  restoreScroll() {}
+  show() { this.el.hidden = false; }
+  hide() { this.el.hidden = true; }
+  destroy() { this.el.remove(); }
+}
+
+/** PDF（pdf-view.js 的 PdfView） */
+class PdfDoc {
+  constructor(tab, rel, { page } = {}) {
+    this.tab = tab;
+    this.id = tab.id;
+    this.kind = 'pdf';
+    this.rel = rel;
+    this.bookId = st.bookId;
+    this.dirty = false;
+    this.pdfPage = page || 1;
+    this.view = new PdfView(this, $("#stage")); // pdf-view.js 的全域類別
+    this.el = this.view.el;
+    this.view.load();
+  }
+
+  get name() { return C.baseName(this.rel); }
+  get file() { return this.rel; }
+  info() { return this.view.info(); }
+  scrollState() { return { page: this.view.cur }; }
+  restoreScroll(s) { if (s && s.page) { this.pdfPage = s.page; if (this.view.doc) this.view.goto(s.page, false); } }
+  goPage(n) { if (this.view.doc) this.view.goto(n); else this.pdfPage = n; }
+  /** 顯示時重新排版：在隱藏狀態下開始的繪製量不到尺寸，重新開始 */
+  show() {
+    this.el.hidden = false;
+    requestAnimationFrame(() => {
+      const v = this.view;
+      if (!v.doc || this.el.hidden) return;
+      for (const pg of v.pages) if (pg.state === 'rendering') v.release(pg);
+      v.relayout();
+    });
+  }
+  hide() { this.el.hidden = true; }
+  destroy() { this.view.destroy(); }
+}
+
+/** 文件中的點擊：連結、圖片、上一篇／下一篇 */
+function onDocClick(e, doc) {
+  const g = e.target.closest('[data-goto]');
+  if (g) { e.preventDefault(); openPath(g.dataset.goto, { newTab: e.metaKey || e.ctrlKey }); return; }
+  const img = e.target.closest('img[data-path]');
+  if (img) { e.preventDefault(); openPath(img.dataset.path, { newTab: true }); return; }
+  const a = e.target.closest('a');
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute('href') || '';
+  if (a.dataset.ext) { td.shell.openExternal(/^\/\//.test(href) ? `https:${href}` : href); return; }
+  if (a.dataset.anchor) { doc.goAnchor(C.resolveLink(doc.rel, href).hash); return; }
+  if (a.dataset.href) {
+    const r = C.resolveLink(doc.rel, a.dataset.href);
+    if (r.type === 'local') {
+      const hash = r.hash || '';
+      const page = /^page=(\d+)$/.exec(hash);
+      openPath(r.path, { hash: page ? '' : hash, page: page ? Number(page[1]) : undefined, newTab: e.metaKey || e.ctrlKey, dir: r.dir });
+    } else if (r.type === 'outside') toast('這個連結不在書的資料夾內，不能開啟', 'warn');
+  }
+}
+
+function bindSplitHandle(doc) {
+  const h = $('.split-handle', doc.el);
+  h.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    h.setPointerCapture(e.pointerId);
+    h.classList.add('drag');
+    const rect = doc.el.getBoundingClientRect();
+    const move = (ev) => {
+      const pct = Math.max(20, Math.min(80, ((ev.clientX - rect.left) / rect.width) * 100));
+      doc.el.style.setProperty('--split', `${pct.toFixed(1)}%`);
+    };
+    const up = () => {
+      h.classList.remove('drag');
+      h.removeEventListener('pointermove', move);
+      h.removeEventListener('pointerup', up);
+      localStorage.setItem('mdbook:split', parseFloat(doc.el.style.getPropertyValue('--split')) || 50);
+    };
+    h.addEventListener('pointermove', move);
+    h.addEventListener('pointerup', up);
+  });
+}
+
+/* ───────────── 分頁與導覽 ───────────── */
+
+const activeTab = () => st.tabs.find((t) => t.id === st.active) || null;
+const activeDoc = () => { const t = activeTab(); return t ? t.doc : null; };
+
+/** 建立文件（讀檔）；失敗時丟出例外 */
+async function makeDoc(tab, rel, { mode, page } = {}) {
+  const kind = C.fileKind(rel);
+  if (kind === 'image') return new ImageDoc(tab, rel);
+  if (kind === 'pdf') return new PdfDoc(tab, rel, { page });
+  if (kind !== 'md') throw new Error(`不支援的檔案：${rel}`);
+  const data = await td.invoke('file.read', st.bookId, rel);
+  if (data.tooLarge) throw new Error(`檔案超過 ${fmtSize(data.max)}（${fmtSize(data.size)}），無法開啟`);
+  if (data.binary) throw new Error('這個檔案不是文字檔');
+  return new MdDoc(tab, rel, data, { mode });
+}
+
+/** 資料夾的入口文件 */
+function dirIndex(dir) {
+  for (const n of ['README.md', 'readme.md', 'Readme.md', 'index.md', 'INDEX.md', 'README.markdown', 'index.markdown']) {
+    const rel = dir ? `${dir}/${n}` : n;
+    if (st.fileSet.has(rel)) return rel;
+  }
+  return null;
+}
+
+/**
+ * 開啟書中的檔案。
+ * 一般在目前的分頁中開啟（像瀏覽器一樣可以上一頁）；目前分頁有未儲存的內容、或 newTab 時開新分頁。
+ */
+async function openPath(rel, { hash = '', page, newTab = false, mode, dir = false, push = true, scroll } = {}) {
+  if (!st.bookId) return;
+  let target = rel;
+  if (dir || st.dirSet.has(rel) || rel === '') {
+    const idx = dirIndex(rel);
+    if (!idx) {
+      setSide('files');
+      if (rel) { await tree.reveal(rel); await tree.toggle(rel, true); }
+      return;
+    }
+    target = idx;
+  }
+  const kind = C.fileKind(target);
+  if (kind === 'other') {
+    const r = await confirmBox(`用預設的應用程式開啟「${C.baseName(target)}」？`, target, ['開啟', '取消']);
+    if (r === 0) td.invoke('file.openExternal', st.bookId, target).catch(fail);
+    return;
+  }
+  const existing = st.tabs.find((t) => t.doc && t.doc.rel === target);
+  if (existing) {
+    activate(existing.id);
+    if (hash && existing.doc.goAnchor) existing.doc.goAnchor(hash);
+    if (page && existing.doc.goPage) existing.doc.goPage(page);
+    return;
+  }
+  const cur = activeTab();
+  const reuse = !newTab && cur && cur.doc && !cur.doc.dirty;
+  const tab = reuse ? cur : { id: `t${++st.seq}`, doc: null, back: [], fwd: [], loadSeq: 0 };
+  const seq = ++tab.loadSeq;
+  let doc;
+  try { doc = await makeDoc(tab, target, { mode, page }); } catch (err) { fail(err); return; }
+  if (tab.loadSeq !== seq) { doc.destroy(); return; }
+  if (reuse && push && cur.doc) {
+    cur.back.push({ rel: cur.doc.rel, scroll: cur.doc.scrollState(), mode: cur.doc.mode });
+    if (cur.back.length > 100) cur.back.shift();
+    cur.fwd = [];
+  }
+  replaceDoc(tab, doc);
+  if (!reuse) st.tabs.push(tab);
+  activate(tab.id);
+  if (hash && doc.goAnchor) doc.goAnchor(hash);
+  else if (scroll) doc.restoreScroll(scroll);
+  td.invoke('book.setLast', st.bookId, target).catch(() => {});
+}
+
+function replaceDoc(tab, doc) {
+  if (tab.doc) tab.doc.destroy();
+  tab.doc = doc;
+  if (!doc.el.parentNode) $('#stage').append(doc.el);
+  doc.hide();
+}
+
+function activate(id) {
+  st.active = id;
+  for (const t of st.tabs) if (t.doc) { if (t.id === id) t.doc.show(); else t.doc.hide(); }
+  $('#empty').hidden = st.tabs.length > 0;
+  $('#emptyAddBtn').textContent = st.bookId ? '快速開啟（⌘P）' : '加入資料夾…';
+  const d = activeDoc();
+  if (d) {
+    tree.reveal(d.rel);
+    markSummary();
+  }
+  closeFind();
+  syncChrome();
+  saveSession();
+}
+
+/** 上一頁／下一頁（分頁內的瀏覽紀錄） */
+async function goHistory(dir) {
+  const tab = activeTab();
+  if (!tab || !tab.doc) return;
+  const from = dir < 0 ? tab.back : tab.fwd;
+  const to = dir < 0 ? tab.fwd : tab.back;
+  const entry = from.pop();
+  if (!entry) return;
+  if (tab.doc.dirty) { from.push(entry); toast('請先儲存目前的文件', 'warn'); return; }
+  let doc;
+  try { doc = await makeDoc(tab, entry.rel, { mode: entry.mode }); } catch (err) { fail(err); return; }
+  to.push({ rel: tab.doc.rel, scroll: tab.doc.scrollState(), mode: tab.doc.mode });
+  replaceDoc(tab, doc);
+  activate(tab.id);
+  doc.restoreScroll(entry.scroll);
+}
+
+async function closeTab(id) {
+  const i = st.tabs.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const tab = st.tabs[i];
+  if (tab.doc && tab.doc.dirty) {
+    const r = await confirmBox(`「${tab.doc.name}」有尚未儲存的變更`, '要在關閉前儲存嗎？', ['儲存', '不儲存', '取消']);
+    if (r === 2) return;
+    if (r === 0 && !(await saveDoc(tab.doc))) return;
+  }
+  if (tab.doc) tab.doc.destroy();
+  st.tabs.splice(i, 1);
+  if (st.active === id) {
+    const next = st.tabs[Math.min(i, st.tabs.length - 1)];
+    st.active = null;
+    if (next) activate(next.id);
+    else { $('#empty').hidden = false; syncChrome(); renderOutline(); }
+  } else renderTabs();
+  updateKeepAlive();
+  saveSession();
+}
+
+function renderTabs() {
+  $('#tabs').innerHTML = st.tabs.map((t) => {
+    const d = t.doc;
+    const name = d ? d.name : '…';
+    return `<div class="tab${t.id === st.active ? ' on' : ''}${d && d.dirty ? ' dirty' : ''}" data-id="${t.id}" title="${esc(d ? d.rel : '')}" role="tab">`
+      + `<span class="nm">${esc(name)}</span><span class="x" data-close="1" title="關閉（⌘W）">✕</span></div>`;
+  }).join('');
+  const on = $('#tabs .tab.on');
+  if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+/** 依目前文件更新工具列、模式按鈕、大綱、狀態列 */
+function syncChrome() {
+  renderTabs();
+  $('#emptyAddBtn').textContent = st.bookId ? '快速開啟（⌘P）' : '加入資料夾…';
+  const tab = activeTab();
+  const d = tab && tab.doc;
+  $('#backBtn').disabled = !tab || !tab.back.length;
+  $('#fwdBtn').disabled = !tab || !tab.fwd.length;
+  const isMd = !!d && d.kind === 'md';
+  $('#modeSeg').hidden = !isMd;
+  if (isMd) for (const b of $$('#modeSeg button')) b.classList.toggle('on', b.dataset.mode === d.mode);
+  $('#mdTools').hidden = !isMd || d.mode === 'read';
+  $('#extBanner').hidden = !(d && d.extChanged);
+  if (d && d.extChanged) $('#extBanner .t').textContent = d.extChanged;
+  renderOutline();
+  updateStatusBar();
+  updateToolState();
+}
+
+function updateStatusBar() {
+  const b = st.book;
+  $('#stLeft').textContent = b ? `${b.name} · ${(b.summary.order || []).length.toLocaleString()} 篇${b.truncated ? '（已達檔案數上限）' : ''}${st.watching ? '' : ' · 未監看檔案變動'}` : '';
+  const d = activeDoc();
+  $('#stRight').textContent = d && d.info ? d.info() : '';
+}
+
+function updateToolState() {
+  const d = activeDoc();
+  if (!d || d.kind !== 'md' || !d.editor || d.mode === 'read') return;
+  const a = d.editor.activeState();
+  for (const b of $$('#mdTools [data-act]')) {
+    const k = b.dataset.act;
+    const on = k === 'h1' || k === 'h2' || k === 'h3' ? a.heading === Number(k[1]) : !!a[k];
+    b.classList.toggle('on', on);
+  }
+}
+
+let keepAliveOn = false;
+function updateKeepAlive() {
+  const any = st.tabs.some((t) => t.doc && t.doc.dirty);
+  if (any === keepAliveOn || !td.view || !td.view.keepAlive) return;
+  keepAliveOn = any;
+  td.view.keepAlive(any);
+}
+
+/* ───────────── 儲存與外部修改 ───────────── */
+
+async function saveDoc(doc) {
+  if (!doc || doc.kind !== 'md' || !doc.editor) return true;
+  const text = doc.editor.getText();
+  const doc0 = doc.editor.state.doc;
+  try {
+    let r = await td.invoke('file.write', st.bookId, doc.rel, text, { eol: doc.eol, bom: doc.bom, expectMtime: doc.mtimeMs });
+    if (r.conflict) {
+      const c = await confirmBox(`「${doc.name}」已在外部被修改`, '要用你的版本覆蓋磁碟上的檔案嗎？', ['覆蓋', '重新載入（放棄我的變更）', '取消']);
+      if (c === 2) return false;
+      if (c === 1) { await reloadDoc(doc, true); return false; }
+      r = await td.invoke('file.write', st.bookId, doc.rel, text, { eol: doc.eol, bom: doc.bom, force: true });
+    }
+    doc.mtimeMs = r.mtimeMs;
+    doc.size = r.size;
+    doc.text = text;
+    doc.editor.savedDoc = doc0;
+    doc.dirty = doc.editor.isDirty();
+    doc.extChanged = '';
+    renderTabs();
+    updateKeepAlive();
+    if (doc.id === st.active) syncChrome();
+    return true;
+  } catch (err) { fail(err); return false; }
+}
+
+async function reloadDoc(doc, force = false) {
+  if (doc.kind === 'md') {
+    const data = await td.invoke('file.read', st.bookId, doc.rel).catch(() => null);
+    if (!data || data.tooLarge || data.binary) return;
+    if (!force && data.mtimeMs === doc.mtimeMs) return;
+    doc.setText(data);
+  } else if (doc.kind === 'image') doc.load();
+  else if (doc.kind === 'pdf') doc.view.load();
+  doc.extChanged = '';
+  if (doc.id === st.active) syncChrome();
+}
+
+/** 後端通知檔案變動：沒有未儲存內容的文件自動重新載入，有的話顯示提示 */
+function onFilesChanged(rels) {
+  const set = new Set(rels);
+  for (const t of st.tabs) {
+    const d = t.doc;
+    if (!d || !set.has(d.rel)) continue;
+    if (!st.fileSet.has(d.rel) && C.fileKind(d.rel) !== 'other') {
+      d.extChanged = '這個檔案已被刪除或移動';
+    } else if (d.dirty) {
+      d.extChanged = '這個檔案已在外部被修改；儲存時會詢問是否覆蓋';
+    } else { reloadDoc(d).catch(() => {}); continue; }
+    if (d.id === st.active) syncChrome();
+  }
+}
+
+/* ───────────── 書 ───────────── */
+
+let tree;
+
+function applySnapshot(snap) {
+  st.book = { ...(st.book || {}), ...snap };
+  st.fileSet = new Set(snap.files);
+  const dirs = new Set();
+  for (const f of snap.files) {
+    let d = C.dirOf(f);
+    while (d && !dirs.has(d)) { dirs.add(d); d = C.dirOf(d); }
+  }
+  st.dirSet = dirs;
+}
+
+function renderBooks() {
+  const sel = $('#bookSel');
+  sel.innerHTML = st.books.length
+    ? st.books.map((b) => `<option value="${esc(b.id)}"${b.id === st.bookId ? ' selected' : ''}>${esc(b.name)}</option>`).join('')
+    : '<option value="">（還沒有書）</option>';
+  sel.disabled = !st.books.length;
+}
+
+async function openBook(id) {
+  if (!id) return;
+  if (st.bookId && st.bookId !== id) {
+    if (st.tabs.some((t) => t.doc && t.doc.dirty)) {
+      const r = await confirmBox('有尚未儲存的文件', '切換書會關閉所有分頁，要先全部儲存嗎？', ['全部儲存', '不儲存', '取消']);
+      if (r === 2) { renderBooks(); return; }
+      if (r === 0) for (const t of st.tabs) if (t.doc && t.doc.dirty && !(await saveDoc(t.doc))) { renderBooks(); return; }
+    }
+    saveSession(true);
+    for (const t of st.tabs) if (t.doc) t.doc.destroy();
+    st.tabs = [];
+    st.active = null;
+  }
+  const t0 = performance.now();
+  busy('正在開啟…');
+  let snap;
+  try { snap = await td.invoke('book.open', id); } catch (err) { busy(); fail(err); return; } finally { busy(); }
+  st.bookId = id;
+  st.book = null;
+  applySnapshot(snap);
+  st.watching = snap.watching !== false;
+  renderBooks();
+  const sess = loadSession();
+  await tree.reset(sess.expanded);
+  renderSummary();
+  setSide(sess.side || st.side);
+  syncChrome();
+  $('#empty').hidden = false;
+  if (performance.now() - t0 > 0) console.debug(`[MD Book] 開書 ${Math.round(performance.now() - t0)} ms`);
+  // 還原上次開啟的分頁；沒有時開啟最後閱讀的文件或 README
+  const tabs = (sess.tabs || []).filter((x) => st.fileSet.has(x.rel));
+  if (tabs.length) {
+    for (const x of tabs) await openPath(x.rel, { newTab: true, mode: x.mode, scroll: x.scroll, push: false });
+    const a = st.tabs[Math.min(sess.active || 0, st.tabs.length - 1)];
+    if (a) activate(a.id);
+  } else {
+    const first = (snap.lastFile && st.fileSet.has(snap.lastFile) && snap.lastFile) || dirIndex('') || (snap.summary.order || [])[0];
+    if (first) await openPath(first, { newTab: true });
+  }
+  updateStatusBar();
+}
+
+async function addBook() {
+  try {
+    const info = await td.invoke('books.add');
+    if (info) await openBook(info.id);
+  } catch (err) { fail(err); }
+}
+
+function busy(text) {
+  const b = $('#busy');
+  if (!text) { clearTimeout(busy.t); b.hidden = true; return; }
+  $('.t', b).textContent = text;
+  clearTimeout(busy.t);
+  busy.t = setTimeout(() => { b.hidden = false; }, 300); // 很快完成時不閃一下
+}
+
+/* ───────────── 側欄：分頁、摘要、大綱 ───────────── */
+
+function setSide(side) {
+  st.side = side;
+  for (const b of $$('#sideTabs [data-side]')) b.classList.toggle('on', b.dataset.side === side);
+  $('#filesPanel').hidden = side !== 'files';
+  $('#summaryPanel').hidden = side !== 'summary';
+  if (side === 'summary') markSummary(true);
+  saveSessionSoon();
+}
+
+const summaryDoc = { rel: 'SUMMARY.md' };
+let summaryPreview = null;
+let summaryLinks = null; // 路徑 → 摘要中的連結（第一個）
+
+function renderSummary() {
+  const s = st.book && st.book.summary;
+  if (!s) return;
+  summaryDoc.rel = s.fileName || 'SUMMARY.md';
+  if (!summaryPreview) {
+    summaryPreview = new Preview(summaryDoc, $('#summaryScroll'), $('#summaryDoc'));
+    $('#summaryDoc').addEventListener('click', (e) => onDocClick(e, summaryDoc));
+  }
+  summaryPreview.render(s.markdown);
+  summaryLinks = null;
+  summaryPreview.whenComplete(() => markSummary(false));
+  $('#summaryInfo').textContent = s.source === 'handwritten' ? `依 ${s.fileName}（手寫）` : '依資料夾自動產生';
+  $('#writeSummaryBtn').hidden = s.source === 'handwritten';
+  for (const t of st.tabs) if (t.doc && t.doc.renderFoot) t.doc.renderFoot();
+}
+
+/** 摘要中標示目前的文件 */
+function markSummary(scroll = true) {
+  const d = activeDoc();
+  const box = $('#summaryDoc');
+  for (const a of $$('a.current', box)) a.classList.remove('current');
+  if (!d || !summaryPreview || !summaryPreview.complete) return;
+  if (!summaryLinks) {
+    summaryLinks = new Map();
+    for (const a of $$('a[data-href]', box)) {
+      const r = C.resolveLink(summaryDoc.rel, a.dataset.href);
+      if (r.type === 'local' && !r.hash && !summaryLinks.has(r.path)) summaryLinks.set(r.path, a);
+    }
+  }
+  const a = summaryLinks.get(d.rel);
+  if (a) {
+    a.classList.add('current');
+    if (scroll && st.side === 'summary') a.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+let outlineItems = [];
+function renderOutline() {
+  const d = activeDoc();
+  const list = $('#outlineList');
+  if (!d || d.kind !== 'md') { outlineItems = []; list.innerHTML = '<div class="empty">沒有大綱</div>'; return; }
+  const hs = C.extractMeta(d.getText(), { maxLevel: 4 }).headings;
+  outlineItems = hs;
+  if (!hs.length) { list.innerHTML = '<div class="empty">這份文件沒有標題</div>'; return; }
+  const min = Math.min(...hs.map((h) => h.level));
+  list.innerHTML = hs.map((h, i) => `<div class="o l${h.level}" data-i="${i}" style="padding-left:${8 + (h.level - min) * 12}px" title="${esc(h.text)}">${esc(h.text || '（空白標題）')}</div>`).join('');
+  markOutline(d);
+}
+
+function markOutline(doc) {
+  if (!doc || doc.kind !== 'md' || doc.mode === 'edit') return;
+  const hs = doc.preview.headings();
+  const y = doc.scroll.scrollTop + 24;
+  let cur = -1;
+  for (let i = 0; i < hs.length; i++) { if (hs[i].offsetTop <= y) cur = i; else break; }
+  const items = $$('#outlineList .o');
+  items.forEach((el, i) => el.classList.toggle('cur', i === cur));
+}
+
+/* ───────────── 檔案樹的操作 ───────────── */
+
+function treeContext(n, e) {
+  const items = [];
+  const dir = n ? (n.dir ? n.rel : C.dirOf(n.rel)) : '';
+  if (n && !n.dir) {
+    items.push(['開啟', () => openPath(n.rel)], ['在新分頁開啟', () => openPath(n.rel, { newTab: true })]);
+    const d = activeDoc();
+    if (d && d.rel !== n.rel) items.push(['複製連結（相對於目前文件）', () => copyLink(d.rel, n.rel)]);
+    items.push(['複製路徑', () => copyText(n.rel).then(() => toast('已複製', 'success'))], '-');
+  }
+  items.push(['新增 Markdown 檔案…', () => newFile(dir)], ['新增資料夾…', () => newFolder(dir)]);
+  if (n) {
+    items.push('-', ['重新命名…', () => renameEntry(n)], ['移到垃圾桶', () => trashEntry(n)], '-', ['在檔案管理員中顯示', () => td.invoke('file.reveal', st.bookId, n.rel).catch(fail)]);
+  }
+  showMenu(items, e.clientX, e.clientY);
+}
+
+function showMenu(items, x, y) {
+  const m = $('#ctxMenu');
+  m.innerHTML = items.map((it, i) => (it === '-' ? '<div class="sep"></div>' : `<button class="item" data-i="${i}">${esc(it[0])}</button>`)).join('');
+  m.hidden = false;
+  const w = m.offsetWidth;
+  const h = m.offsetHeight;
+  m.style.left = `${Math.min(x, innerWidth - w - 4)}px`;
+  m.style.top = `${Math.min(y, innerHeight - h - 4)}px`;
+  m.onclick = (ev) => {
+    const b = ev.target.closest('[data-i]');
+    if (!b) return;
+    m.hidden = true;
+    Promise.resolve(items[Number(b.dataset.i)][1]()).catch(fail);
+  };
+}
+
+async function copyLink(fromRel, toRel) {
+  const title = (st.book.titles && st.book.titles[toRel]) || C.titleFromName(C.baseName(toRel));
+  const link = C.fileKind(toRel) === 'image' ? `![${C.escLinkText(title)}](${C.linkPath(relPath(fromRel, toRel))})` : `[${C.escLinkText(title)}](${C.linkPath(relPath(fromRel, toRel))})`;
+  await copyText(link);
+  toast(`已複製：${link}`, 'success');
+}
+
+const badName = (v) => {
+  const s = String(v || '').trim();
+  if (!s) return '請輸入名稱';
+  if (/(^|\/)\.\.?(\/|$)/.test(s) || /[\\:*?"<>|\0]/.test(s) || s.startsWith('/')) return '名稱不可包含 \\ : * ? " < > | 或 ..';
+  return '';
+};
+
+async function newFile(dir) {
+  const v = await ask('新增 Markdown 檔案（可以包含子資料夾）', `${dir ? `${dir}/` : ''}未命名.md`, { validate: badName, selectBase: true });
+  if (!v) return;
+  let rel = v.trim().replace(/\/+$/, '');
+  if (C.fileKind(rel) !== 'md') rel += '.md';
+  const created = await td.invoke('file.create', st.bookId, rel, 'file');
+  st.fileSet.add(created);
+  await tree.reload([C.dirOf(created)]);
+  await openPath(created, { newTab: true, mode: 'split' });
+}
+
+async function newFolder(dir) {
+  const v = await ask('新增資料夾', `${dir ? `${dir}/` : ''}新資料夾`, { validate: badName, selectBase: true });
+  if (!v) return;
+  const rel = await td.invoke('file.create', st.bookId, v.trim().replace(/\/+$/, ''), 'dir');
+  await tree.reload([C.dirOf(rel)]);
+  tree.toggle(rel, true);
+}
+
+async function renameEntry(n) {
+  const v = await ask(`重新命名「${n.name}」`, n.rel, { validate: badName, selectBase: true });
+  if (!v || v.trim() === n.rel) return;
+  const to = await td.invoke('file.rename', st.bookId, n.rel, v.trim().replace(/\/+$/, ''));
+  for (const t of st.tabs) {
+    const d = t.doc;
+    if (!d) continue;
+    if (d.rel === n.rel) d.rel = to;
+    else if (d.rel.startsWith(`${n.rel}/`)) d.rel = to + d.rel.slice(n.rel.length);
+  }
+  await tree.reload([C.dirOf(n.rel), C.dirOf(to)]);
+  syncChrome();
+  saveSession();
+}
+
+async function trashEntry(n) {
+  const r = await confirmBox(`把「${n.name}」移到垃圾桶？`, n.dir ? '資料夾裡的所有檔案也會一起移到垃圾桶。' : n.rel, ['移到垃圾桶', '取消']);
+  if (r !== 0) return;
+  await td.invoke('file.trash', st.bookId, n.rel);
+  for (const t of [...st.tabs]) {
+    const d = t.doc;
+    if (d && (d.rel === n.rel || d.rel.startsWith(`${n.rel}/`))) { d.dirty = false; await closeTab(t.id); }
+  }
+  await tree.reload([C.dirOf(n.rel)]);
+}
+
+/* ───────────── 文件中尋找（閱讀模式） ───────────── */
+
+const finder = { hits: [], cur: -1, q: '' };
+
+function openFind() {
+  const d = activeDoc();
+  if (!d) return;
+  if (d.kind === 'pdf') { d.view.focusFind(); return; }
+  if (d.kind !== 'md') return;
+  const sel = String(window.getSelection() || '').trim();
+  if (d.mode !== 'read' && d.editor) { d.editor.openSearch(sel && sel.length < 200 && !sel.includes('\n') ? sel : null); return; }
+  $('#findBar').hidden = false;
+  const input = $('#findInput');
+  if (sel && sel.length < 200 && !sel.includes('\n')) input.value = sel;
+  input.focus();
+  input.select();
+  if (input.value) runFind(input.value);
+}
+
+function clearHits() {
+  for (const m of finder.hits) {
+    const p = m.parentNode;
+    if (!p) continue;
+    m.replaceWith(document.createTextNode(m.textContent));
+    p.normalize();
+  }
+  finder.hits = [];
+  finder.cur = -1;
+}
+
+function closeFind() {
+  if ($('#findBar').hidden) return;
+  clearHits();
+  $('#findBar').hidden = true;
+  $('#findCount').textContent = '';
+}
+
+const MAX_HITS = 5000;
+function runFind(q) {
+  const d = activeDoc();
+  clearHits();
+  finder.q = q;
+  if (!q || !d || d.kind !== 'md') { $('#findCount').textContent = ''; return; }
+  d.preview.whenComplete(() => {
+    if (finder.q !== q) return;
+    const ql = q.toLowerCase();
+    const walker = document.createTreeWalker(d.art, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.nodeValue.toLowerCase().includes(ql)) nodes.push(n);
+    const hits = [];
+    for (const node of nodes) {
+      if (hits.length >= MAX_HITS) break;
+      let text = node.nodeValue;
+      let cur = node;
+      let i = text.toLowerCase().indexOf(ql);
+      while (i >= 0 && hits.length < MAX_HITS) {
+        const match = cur.splitText(i);
+        const rest = match.splitText(q.length);
+        const mark = document.createElement('mark');
+        mark.className = 'find-hit';
+        match.replaceWith(mark);
+        mark.append(match);
+        hits.push(mark);
+        cur = rest;
+        text = rest.nodeValue;
+        i = text.toLowerCase().indexOf(ql);
+      }
+    }
+    finder.hits = hits;
+    // 從目前畫面的位置開始
+    const top = d.scroll.scrollTop;
+    finder.cur = hits.findIndex((m) => m.offsetTop >= top);
+    if (finder.cur < 0) finder.cur = hits.length ? 0 : -1;
+    showHit();
+  });
+}
+
+function showHit() {
+  const n = finder.hits.length;
+  $('#findCount').textContent = n ? `${finder.cur + 1} / ${n}${n >= MAX_HITS ? '+' : ''}` : (finder.q ? '找不到' : '');
+  finder.hits.forEach((m, i) => m.classList.toggle('cur', i === finder.cur));
+  const m = finder.hits[finder.cur];
+  if (m) m.scrollIntoView({ block: 'center' });
+}
+
+function stepFind(dir) {
+  if (!finder.hits.length) return;
+  finder.cur = (finder.cur + dir + finder.hits.length) % finder.hits.length;
+  showHit();
+}
+
+async function findToReplace() {
+  const d = activeDoc();
+  if (!d || d.kind !== 'md') return;
+  const q = $('#findInput').value;
+  closeFind();
+  await d.setMode('split');
+  if (d.editor) d.editor.openSearch(q, { replace: true });
+}
+
+/* ───────────── 快速開啟 ───────────── */
+
+const qo = { items: [], sel: 0 };
+
+function openQuick() {
+  if (!st.book) return;
+  $('#quickOpen').hidden = false;
+  const input = $('#qoInput');
+  input.value = '';
+  input.focus();
+  filterQuick('');
+}
+
+function filterQuick(q) {
+  const titles = st.book.titles || {};
+  let items;
+  if (!q.trim()) {
+    const open = st.tabs.map((t) => t.doc && t.doc.rel).filter(Boolean);
+    const rest = (st.book.summary.order || []).filter((r) => !open.includes(r));
+    items = [...open, ...rest].slice(0, 80).map((rel) => ({ rel }));
+  } else {
+    const scored = [];
+    for (const rel of st.book.files) {
+      const t = titles[rel] || '';
+      const s = Math.max(C.fuzzyScore(rel, q), t ? C.fuzzyScore(t, q) + 5 : -1);
+      if (s >= 0) scored.push({ rel, s });
+    }
+    scored.sort((a, b) => b.s - a.s);
+    items = scored.slice(0, 80);
+  }
+  qo.items = items;
+  qo.sel = 0;
+  renderQuick();
+}
+
+function renderQuick() {
+  const titles = st.book.titles || {};
+  const icon = { md: '📄', image: '🖼', pdf: '📕' };
+  $('#qoList').innerHTML = qo.items.length
+    ? qo.items.map((it, i) => `<div class="qi${i === qo.sel ? ' on' : ''}" data-i="${i}"><span class="t">${icon[C.fileKind(it.rel)] || ''} ${esc(titles[it.rel] || C.baseName(it.rel))}</span><span class="p">${esc(it.rel)}</span></div>`).join('')
+    : '<div class="none">找不到符合的檔案</div>';
+  const on = $('#qoList .qi.on');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+
+function closeQuick() { $('#quickOpen').hidden = true; }
+
+/* ───────────── 工作階段（重新開啟時還原） ───────────── */
+
+const sessKey = (id) => `mdbook:s:${id}`;
+function loadSession() {
+  try { return JSON.parse(localStorage.getItem(sessKey(st.bookId)) || '{}') || {}; } catch { return {}; }
+}
+function saveSession(now) {
+  if (!st.bookId) return;
+  if (!now) { saveSessionSoon(); return; }
+  const data = {
+    tabs: st.tabs.filter((t) => t.doc).map((t) => ({ rel: t.doc.rel, mode: t.doc.mode, scroll: t.doc.scrollState() })),
+    active: Math.max(0, st.tabs.findIndex((t) => t.id === st.active)),
+    expanded: tree ? [...tree.expanded].filter(Boolean) : [],
+    side: st.side,
+  };
+  try { localStorage.setItem(sessKey(st.bookId), JSON.stringify(data)); } catch { /* 空間不足時略過 */ }
+}
+const saveSessionSoon = debounce(() => saveSession(true), 500);
+
+/* ───────────── 設定 ───────────── */
+
+async function loadSettings() {
+  try { st.settings = await td.settings.get(); } catch { st.settings = {}; }
+  const root = document.documentElement.style;
+  root.setProperty('--read-font', `${Number(setting('mdBook.fontSize', 16))}px`);
+  root.setProperty('--read-width', `${Number(setting('mdBook.contentWidth', 820))}px`);
+  for (const t of st.tabs) {
+    const d = t.doc;
+    if (d && d.editor) d.editor.setOptions({ lineNumbers: setting('mdBook.editor.lineNumbers', true) !== false, wrap: setting('mdBook.editor.wordWrap', true) !== false, fontSize: Number(setting('mdBook.editor.fontSize', 14)) });
+  }
+}
+
+/* ───────────── 事件綁定 ───────────── */
+
+function bindUi() {
+  tree = new window.FileTree($('#tree'), {
+    list: (dir) => td.invoke('tree.list', st.bookId, dir),
+    onOpen: (n, { newTab }) => openPath(n.rel, { newTab }),
+    onContext: treeContext,
+    onExpand: () => saveSessionSoon(),
+    onRows: (n) => { $('#treeEmpty').hidden = n > 0; $('#treeEmpty').textContent = '這個資料夾裡沒有 Markdown、圖片或 PDF'; },
+    title: (rel) => (st.book && st.book.titles && st.book.titles[rel]) || '',
+  });
+
+  $('#bookSel').addEventListener('change', (e) => openBook(e.target.value));
+  $('#addBookBtn').onclick = addBook;
+  $('#emptyAddBtn').onclick = () => (st.bookId ? openQuick() : addBook());
+  $('#bookMenuBtn').onclick = (e) => { e.stopPropagation(); $('#bookMenu').hidden = !$('#bookMenu').hidden; };
+  $('#bookMenu').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    $('#bookMenu').hidden = true;
+    const id = st.bookId;
+    try {
+      switch (b.dataset.act) {
+        case 'addBook': await addBook(); break;
+        case 'renameBook': {
+          if (!id) return;
+          const v = await ask('書的名稱', st.book.name, { validate: (x) => (x.trim() ? '' : '請輸入名稱') });
+          if (v) { await td.invoke('books.rename', id, v.trim()); st.book.name = v.trim(); updateStatusBar(); }
+          break;
+        }
+        case 'revealBook': if (id) await td.invoke('file.reveal', id, ''); break;
+        case 'refreshBook': if (id) { await td.invoke('book.refresh', id); await tree.reloadAll(); toast('已重新整理', 'success'); } break;
+        case 'rebuildBook': if (id) { busy('正在重建摘要…'); try { applySnapshot(await td.invoke('book.rebuild', id)); renderSummary(); updateStatusBar(); } finally { busy(); } toast('已重建摘要', 'success'); } break;
+        case 'writeSummary': await writeSummary(); break;
+        case 'removeBook': {
+          if (!id) return;
+          const r = await confirmBox(`從清單移除「${st.book.name}」？`, '只會移除清單與暫存，不會刪除資料夾裡的檔案。', ['移除', '取消']);
+          if (r !== 0) return;
+          for (const t of st.tabs) if (t.doc) t.doc.destroy();
+          st.tabs = [];
+          st.active = null;
+          localStorage.removeItem(sessKey(id));
+          await td.invoke('books.remove', id);
+          st.bookId = null;
+          st.book = null;
+          const r2 = await td.invoke('books.list');
+          st.books = r2.books;
+          if (r2.current) await openBook(r2.current);
+          else { renderBooks(); await tree.reset([]).catch(() => {}); $('#summaryDoc').innerHTML = ''; syncChrome(); $('#empty').hidden = false; }
+          break;
+        }
+        default:
+      }
+    } catch (err) { fail(err); }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#bookMenu, #bookMenuBtn')) $('#bookMenu').hidden = true;
+    if (!e.target.closest('#ctxMenu')) $('#ctxMenu').hidden = true;
+  });
+
+  $('#sideTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-side]'); if (b) setSide(b.dataset.side); });
+  $('#newFileBtn').onclick = () => { if (st.bookId) newFile(activeDoc() ? C.dirOf(activeDoc().rel) : '').catch(fail); };
+  $('#collapseBtn').onclick = () => tree.collapseAll();
+  $('#writeSummaryBtn').onclick = () => writeSummary();
+  $('#outlineToggle').onclick = () => {
+    const o = $('#outline');
+    o.classList.toggle('collapsed');
+    localStorage.setItem('mdbook:outline', o.classList.contains('collapsed') ? '0' : '1');
+  };
+  if (localStorage.getItem('mdbook:outline') === '0') $('#outline').classList.add('collapsed');
+  $('#outlineList').addEventListener('click', (e) => {
+    const o = e.target.closest('.o');
+    const d = activeDoc();
+    if (!o || !d || d.kind !== 'md') return;
+    const h = outlineItems[Number(o.dataset.i)];
+    if (!h) return;
+    if (d.mode === 'edit' && d.editor) { d.editor.scrollToLine(h.line, { select: true }); d.editor.focus(); return; }
+    d.preview.scrollToAnchor(h.slug);
+    if (d.mode === 'split' && d.editor) d.editor.scrollToLine(h.line);
+  });
+
+  $('#tabs').addEventListener('click', (e) => {
+    const t = e.target.closest('.tab');
+    if (!t) return;
+    if (e.target.closest('[data-close]')) closeTab(t.dataset.id);
+    else activate(t.dataset.id);
+  });
+  $('#tabs').addEventListener('auxclick', (e) => { const t = e.target.closest('.tab'); if (t && e.button === 1) closeTab(t.dataset.id); });
+  $('#backBtn').onclick = () => goHistory(-1);
+  $('#fwdBtn').onclick = () => goHistory(1);
+  $('#modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); const d = activeDoc(); if (b && d && d.setMode) d.setMode(b.dataset.mode); });
+  $('#mdTools').addEventListener('mousedown', (e) => { if (e.target.closest('[data-act]')) e.preventDefault(); });
+  $('#mdTools').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    const d = activeDoc();
+    if (!b || !d || !d.editor) return;
+    if (b.dataset.act === 'save') saveDoc(d);
+    else if (b.dataset.act === 'find') d.editor.openSearch(null);
+    else d.editor.action(b.dataset.act);
+  });
+  $('#extBanner').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-b]');
+    const d = activeDoc();
+    if (!b || !d) return;
+    if (b.dataset.b === 'reload') reloadDoc(d, true).catch(fail);
+    else { d.extChanged = ''; syncChrome(); }
+  });
+
+  const findInput = $('#findInput');
+  const findSoon = debounce(() => runFind(findInput.value), 150);
+  findInput.addEventListener('input', findSoon);
+  findInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); findSoon.cancel(); if (finder.q !== findInput.value) runFind(findInput.value); else stepFind(e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+  });
+  $('#findBar').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-f]');
+    if (!b) return;
+    if (b.dataset.f === 'next') stepFind(1);
+    else if (b.dataset.f === 'prev') stepFind(-1);
+    else if (b.dataset.f === 'close') closeFind();
+    else if (b.dataset.f === 'replace') findToReplace();
+  });
+
+  const qoInput = $('#qoInput');
+  const qoSoon = debounce(() => filterQuick(qoInput.value), 60);
+  qoInput.addEventListener('input', qoSoon);
+  qoInput.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      qo.sel = Math.max(0, Math.min(qo.items.length - 1, qo.sel + (e.key === 'ArrowDown' ? 1 : -1)));
+      renderQuick();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      qoSoon.cancel();
+      if (qoInput.value && !qo.items.length) filterQuick(qoInput.value);
+      const it = qo.items[qo.sel];
+      closeQuick();
+      if (it) openPath(it.rel, { newTab: e.metaKey || e.ctrlKey });
+    } else if (e.key === 'Escape') { e.preventDefault(); closeQuick(); }
+  });
+  $('#qoList').addEventListener('click', (e) => {
+    const r = e.target.closest('.qi');
+    if (!r) return;
+    const it = qo.items[Number(r.dataset.i)];
+    closeQuick();
+    if (it) openPath(it.rel, { newTab: e.metaKey || e.ctrlKey });
+  });
+  $('#quickOpen').addEventListener('mousedown', (e) => { if (e.target.id === 'quickOpen') closeQuick(); });
+
+  // 側欄寬度
+  const sw = Number(localStorage.getItem('mdbook:side'));
+  if (sw) document.documentElement.style.setProperty('--side-w', `${sw}px`);
+  const rz = $('#sideResize');
+  rz.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    rz.setPointerCapture(e.pointerId);
+    rz.classList.add('drag');
+    const move = (ev) => document.documentElement.style.setProperty('--side-w', `${Math.max(180, Math.min(640, ev.clientX))}px`);
+    const up = (ev) => {
+      rz.classList.remove('drag');
+      rz.removeEventListener('pointermove', move);
+      rz.removeEventListener('pointerup', up);
+      localStorage.setItem('mdbook:side', String(Math.max(180, Math.min(640, ev.clientX))));
+      tree.schedule();
+    };
+    rz.addEventListener('pointermove', move);
+    rz.addEventListener('pointerup', up);
+  });
+
+  window.addEventListener('keydown', onKey, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') saveSession(true);
+    else if (st.bookId && !st.watching) td.invoke('book.refresh', st.bookId).catch(() => {});
+  });
+  window.addEventListener('pagehide', () => saveSession(true));
+}
+
+async function writeSummary() {
+  if (!st.bookId) return;
+  try {
+    const r = await td.invoke('book.writeSummary', st.bookId);
+    if (r.status === 'written') toast(`已寫入 ${r.file}`, 'success');
+    else toast(`${r.file} 是手寫的摘要，沒有覆蓋`, 'warn');
+  } catch (err) { fail(err); }
+}
+
+function onKey(e) {
+  const mod = e.metaKey || e.ctrlKey;
+  const inEditor = !!(e.target.closest && e.target.closest('.cm-editor'));
+  const d = activeDoc();
+  if (e.key === 'Escape') {
+    if (!$('#quickOpen').hidden) { closeQuick(); e.preventDefault(); return; }
+    if (!$('#findBar').hidden) { closeFind(); e.preventDefault(); return; }
+    $('#ctxMenu').hidden = true;
+    $('#bookMenu').hidden = true;
+    return;
+  }
+  if (!mod || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') { e.preventDefault(); if (d) saveDoc(d); } else if (k === 'p') { e.preventDefault(); openQuick(); } else if (k === 'e' && !e.shiftKey) {
+    e.preventDefault();
+    if (d && d.setMode) d.setMode(d.mode === 'read' ? 'edit' : 'read');
+  } else if (k === '\\') {
+    e.preventDefault();
+    if (d && d.setMode) d.setMode(d.mode === 'split' ? 'read' : 'split');
+  } else if (k === 'f' && !e.shiftKey) {
+    if (inEditor) return; // CodeMirror 自己的搜尋面板
+    e.preventDefault();
+    openFind();
+  } else if (k === 'w') {
+    e.preventDefault();
+    if (st.active) closeTab(st.active);
+  } else if ((k === '[' || k === ']') && !inEditor) {
+    e.preventDefault();
+    goHistory(k === '[' ? -1 : 1);
+  }
+}
+
+/* ───────────── 後端事件 ───────────── */
+
+function bindEvents() {
+  td.on('book:changed', async (data) => {
+    if (!data || data.bookId !== st.bookId) return;
+    const oldSummary = st.book && st.book.summary && st.book.summary.markdown;
+    if (data.snapshot) applySnapshot(data.snapshot);
+    if (data.full) await tree.reloadAll();
+    else if (data.dirs && data.dirs.length) await tree.reload(data.dirs);
+    if (st.book && st.book.summary.markdown !== oldSummary) renderSummary();
+    if (data.files && data.files.length) onFilesChanged(data.files);
+    // 連結狀態可能改變（新增或刪除檔案）
+    if (data.snapshot) for (const t of st.tabs) if (t.doc && t.doc.preview) for (const a of $$('a[data-href]', t.doc.art)) { a.classList.remove('broken'); markLink(a, t.doc.rel); }
+    updateStatusBar();
+  });
+  td.on('books:changed', (data) => { st.books = data.books || []; renderBooks(); });
+  td.on('book:switch', (data) => { if (data && data.id) { td.invoke('books.list').then((r) => { st.books = r.books; openBook(data.id); }); } });
+  td.on('settings:changed', async (data) => {
+    await loadSettings();
+    if (data && /showOtherFiles/.test(data.key)) tree.reloadAll();
+  });
+}
+
+/* ───────────── 啟動 ───────────── */
+
+async function main() {
+  bindUi();
+  bindEvents();
+  await loadSettings();
+  try {
+    const r = await td.invoke('books.list');
+    st.books = r.books || [];
+    renderBooks();
+    const id = r.current && st.books.some((b) => b.id === r.current) ? r.current : (st.books[0] && st.books[0].id);
+    if (id) await openBook(id);
+    else syncChrome();
+  } catch (err) { fail(err); }
+}
+
+main();

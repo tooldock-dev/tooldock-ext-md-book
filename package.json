@@ -8,8 +8,11 @@
     "dev": "tooldock-ext dev",
     "debug": "tooldock-ext dev --inspect",
     "validate": "tooldock-ext validate",
+    "test": "node --test test/*.test.js",
     "pack": "tooldock-ext pack",
-    "install-local": "tooldock-ext install"
+    "install-local": "tooldock-ext install",
+    "vendor": "node scripts/vendor.js",
+    "bench": "node scripts/bench.js"
   },
   "tooldock": {
     "id": "md-book",
@@ -24,33 +27,130 @@
           "id": "mdBook.main",
           "title": "MD Book",
           "icon": "📚",
-          "entry": "ui/index.html"
+          "entry": "ui/index.html",
+          "discardWhenHidden": true
         }
       ],
       "commands": [
         {
-          "id": "mdBook.hello",
-          "title": "MD Book：打招呼"
+          "id": "mdBook.open",
+          "title": "MD Book：開啟"
+        },
+        {
+          "id": "mdBook.addBook",
+          "title": "MD Book：加入資料夾…"
+        },
+        {
+          "id": "mdBook.rebuild",
+          "title": "MD Book：重建摘要（清除暫存）"
+        },
+        {
+          "id": "mdBook.writeSummary",
+          "title": "MD Book：把摘要存到書中（SUMMARY.md）"
         }
       ],
       "configuration": {
-        "mdBook.greeting": {
+        "mdBook.defaultMode": {
           "type": "string",
-          "default": "哈囉",
-          "title": "問候語",
-          "description": "後端回覆時使用的問候語"
+          "enum": [
+            "read",
+            "split",
+            "edit"
+          ],
+          "default": "read",
+          "title": "開啟文件時的模式",
+          "description": "read（閱讀）、split（分割）、edit（編輯）"
+        },
+        "mdBook.fontSize": {
+          "type": "number",
+          "default": 16,
+          "title": "閱讀字級",
+          "description": "像素"
+        },
+        "mdBook.contentWidth": {
+          "type": "number",
+          "default": 820,
+          "title": "閱讀內容最大寬度",
+          "description": "像素"
+        },
+        "mdBook.allowRemoteImages": {
+          "type": "boolean",
+          "default": false,
+          "title": "載入網路圖片",
+          "description": "預設不載入，避免文件被追蹤何時開啟"
+        },
+        "mdBook.editor.fontSize": {
+          "type": "number",
+          "default": 14,
+          "title": "編輯區字級",
+          "description": "像素"
+        },
+        "mdBook.editor.lineNumbers": {
+          "type": "boolean",
+          "default": true,
+          "title": "編輯區顯示行號"
+        },
+        "mdBook.editor.wordWrap": {
+          "type": "boolean",
+          "default": true,
+          "title": "編輯區自動換行"
+        },
+        "mdBook.exclude": {
+          "type": "string",
+          "default": "node_modules, .git, .svn, .hg, .DS_Store, Thumbs.db, .obsidian, .trash",
+          "title": "排除的檔案或資料夾",
+          "description": "逗號分隔，語法同 .gitignore：名稱比對任何一層，含 / 的路徑從書的根目錄算起"
+        },
+        "mdBook.useGitignore": {
+          "type": "boolean",
+          "default": true,
+          "title": "套用 .gitignore",
+          "description": "git 專案裡被 .gitignore 忽略的檔案不列出"
+        },
+        "mdBook.showOtherFiles": {
+          "type": "boolean",
+          "default": false,
+          "title": "檔案樹顯示其他檔案",
+          "description": "除了 Markdown、圖片、PDF 以外的檔案也列出（點擊時用預設應用程式開啟）"
+        },
+        "mdBook.maxFiles": {
+          "type": "number",
+          "default": 20000,
+          "title": "每本書的檔案數上限",
+          "description": "Markdown、圖片、PDF 合計；超過時其餘檔案不列入摘要與快速開啟"
+        },
+        "mdBook.summary.fileName": {
+          "type": "string",
+          "default": "SUMMARY.md",
+          "title": "摘要檔名",
+          "description": "書根目錄的手寫摘要，以及「把摘要存到書中」寫入的檔名"
+        },
+        "mdBook.summary.includeHeadings": {
+          "type": "boolean",
+          "default": false,
+          "title": "摘要列出每篇的二級標題"
         }
-      },
-      "lifecycle": {
-        "app:before-quit": "onBeforeQuit"
       }
     }
   },
-  "dependencies": {},
+  "dependencies": {
+    "highlight.js": "^11.13.0",
+    "pdfjs-dist": "^6.5.438"
+  },
   "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lezer/highlight": "^1.2.5",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "markdown-it": "^14.3.4",
     "tooldock-cli": "^1.1.0",
-    "tooldock-types": "^1.0.0",
-    "@types/node": "^22.0.0"
+    "tooldock-types": "^1.0.0"
   },
   "keywords": [
     "tooldock",

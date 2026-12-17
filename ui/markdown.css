@@ -1,0 +1,106 @@
+/* Markdown 閱讀樣式、圖片與 PDF 檢視（取自 tooldock-ext-code-editor 的 ui/markdown.css） */
+
+.md-doc {
+  max-width: 860px; margin: 0 auto; padding: 24px 32px 64px;
+  color: var(--fg); font-size: 14px; line-height: 1.7; word-wrap: break-word;
+}
+.md-doc > :first-child { margin-top: 0; }
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { margin: 1.4em 0 .6em; color: var(--fg-strong); line-height: 1.3; font-weight: 600; }
+.md-doc h1 { font-size: 1.9em; padding-bottom: .3em; border-bottom: 1px solid var(--border); }
+.md-doc h2 { font-size: 1.5em; padding-bottom: .3em; border-bottom: 1px solid var(--border); }
+.md-doc h3 { font-size: 1.25em; }
+.md-doc h4 { font-size: 1.05em; }
+.md-doc h5, .md-doc h6 { font-size: .95em; color: var(--fg-muted); }
+.md-doc p, .md-doc ul, .md-doc ol, .md-doc blockquote, .md-doc table, .md-doc pre { margin: 0 0 1em; }
+.md-doc ul, .md-doc ol { padding-left: 2em; }
+.md-doc li + li { margin-top: .25em; }
+.md-doc li.task-item { list-style: none; }
+.md-doc li.task-item > input { margin: 0 .4em 0 -1.4em; vertical-align: middle; }
+.md-doc a { color: var(--accent); text-decoration: none; cursor: pointer; }
+.md-doc a:hover { text-decoration: underline; }
+.md-doc blockquote { padding: 0 1em; color: var(--fg-muted); border-left: 4px solid var(--border-strong); }
+.md-doc hr { height: 2px; margin: 1.5em 0; background: var(--border); border: 0; }
+.md-doc .page-break { margin: 2em 0; border-top: 2px dashed var(--border-strong); position: relative; }
+.md-doc .page-break::after { content: '分頁'; position: absolute; top: -.8em; left: 50%; transform: translateX(-50%); padding: 0 8px; background: var(--bg); color: var(--fg-faint); font-size: 11px; }
+.md-doc code { padding: .15em .35em; background: var(--bg-hover); border-radius: 4px; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: .9em; }
+.md-doc pre { padding: 12px 14px; overflow: auto; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; line-height: 1.5; }
+.md-doc pre code { padding: 0; background: transparent; font-size: .88em; white-space: pre; }
+/* 表格不自己捲動（捲軸會在表格最底下，表格一長就看不到）：放不下時往右超出內文，
+   先用掉右側留白，再不夠就由整個預覽區左右捲動，捲軸固定在預覽區底部 */
+.md-doc table { border-collapse: collapse; }
+.md-doc th, .md-doc td { min-width: 6em; padding: 6px 12px; border: 1px solid var(--border); }
+.md-doc th { background: var(--bg-elevated); font-weight: 600; }
+.md-doc img { max-width: 100%; }
+.md-doc img.md-broken { min-width: 24px; min-height: 24px; padding: 2px 6px; border: 1px dashed var(--err); color: var(--fg-muted); font-size: 12px; }
+.md-doc .md-err { color: var(--err); }
+
+/* SVG 預覽 */
+.md-doc .svg-prev { display: flex; justify-content: center; padding: 16px; background: repeating-conic-gradient(var(--bg-hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: 6px; }
+.md-doc .svg-prev img { max-width: 100%; }
+
+/* 圖片分頁 */
+.img-view { display: flex; flex-direction: column; background: var(--bg); }
+.img-bar { display: flex; align-items: center; gap: 6px; flex: none; padding: 4px 10px; border-bottom: 1px solid var(--border); }
+.img-pct { min-width: 44px; color: var(--fg-muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.img-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; outline: none; }
+.img-scroll[hidden] { display: none; }
+.img-box { display: flex; align-items: center; justify-content: center; min-width: 100%; min-height: 100%; width: max-content; padding: 16px; box-sizing: border-box; }
+.img-box img { display: block; flex: none; background: repeating-conic-gradient(rgba(128, 128, 128, .28) 0 25%, rgba(128, 128, 128, .1) 0 50%) 0 0 / 16px 16px; box-shadow: 0 0 0 1px var(--border); }
+.img-box img.pixelated { image-rendering: pixelated; }
+.img-msg { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; flex: 1; color: var(--fg-muted); }
+.img-msg[hidden] { display: none; }
+
+/* PDF 分頁 */
+.pdf-view { display: flex; flex-direction: column; background: var(--bg); }
+.pdf-bar .pdf-page { width: 46px; min-height: 24px; padding: 0 4px; text-align: center; font-size: 12px; }
+.pdf-bar .pdf-total { color: var(--fg-muted); font-size: 12px; white-space: nowrap; }
+.pdf-bar .pdf-gap { width: 10px; }
+.pdf-bar .pdf-zoom { min-height: 24px; font-size: 12px; }
+.pdf-bar .sp { flex: 1; }
+.pdf-bar .pdf-find { width: 180px; min-height: 24px; padding: 0 6px; font-size: 12px; }
+.pdf-bar .pdf-count { min-width: 56px; color: var(--fg-muted); font-size: 12px; text-align: center; white-space: nowrap; }
+.pdf-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; outline: none; background: var(--bg-elevated); }
+.pdf-scroll[hidden] { display: none; }
+.pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 12px; width: max-content; min-width: 100%; padding: 12px 20px; box-sizing: border-box; }
+.pdf-pg { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.pdf-pg canvas { display: block; }
+.pdf-links { position: absolute; inset: 0; pointer-events: none; }
+.pdf-link { position: absolute; pointer-events: auto; cursor: pointer; }
+.pdf-link:hover { background: rgba(255, 213, 0, .2); }
+.pdf-pg .textLayer span.pdf-hit { background: rgba(255, 213, 0, .45); border-radius: 2px; }
+.pdf-pg .textLayer span.pdf-hit.cur { background: rgba(255, 140, 0, .7); }
+
+/* pdf.js 文字層（取自 pdfjs-dist/web/pdf_viewer.css 的 .textLayer，只保留選取需要的部分） */
+.textLayer { color-scheme: only light; position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 0; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { user-select: none; cursor: default; }
+.textLayer ::selection { background: color-mix(in srgb, AccentColor, transparent 50%); color: transparent; }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }
+
+/* mermaid 圖表：載入前顯示原始碼；畫好的圖用原尺寸，太寬時由預覽區左右捲動 */
+.md-doc .mermaid-src { margin: 0 0 1em; padding: 12px 14px; white-space: pre; color: var(--fg-muted); font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: .88em; border: 1px dashed var(--border-strong); border-radius: 6px; }
+.md-doc .mermaid-svg { margin: 0 0 1em; text-align: center; }
+.md-doc .mermaid-svg svg { display: inline-block; height: auto; }
+.md-doc .mermaid-err { margin: 0 0 1em; padding: 8px 12px; border: 1px solid var(--err); border-radius: 6px; }
+.md-doc .mermaid-err .t { margin-bottom: 6px; color: var(--err); font-size: 12px; }
+.md-doc .mermaid-err pre { margin: 0; }
+
+/* MD Book：連結狀態、圖片與 PDF 卡片 */
+.md-doc a.broken { color: var(--err); text-decoration: underline dashed; }
+.md-doc a.broken::after { content: ' ⚠'; font-size: .8em; }
+.md-doc a[data-ext]::after { content: '↗'; font-size: .75em; margin-left: 1px; opacity: .6; }
+.md-doc img[data-local]:not([src]), .md-doc img[data-remote]:not([src]) { display: inline-block; min-width: 80px; min-height: 40px; background: var(--bg-hover); border-radius: 4px; }
+.md-doc img { cursor: zoom-in; }
+.md-doc .img-note { display: inline-block; padding: 2px 8px; border: 1px dashed var(--border-strong); border-radius: 4px; color: var(--fg-muted); font-size: 12px; }
+.md-doc .pdf-card { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; color: var(--fg); cursor: pointer; text-decoration: none; }
+.md-doc .pdf-card:hover { border-color: var(--accent); text-decoration: none; }
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { text-transform: none; letter-spacing: normal; scroll-margin-top: 12px; }
+.md-doc h3 { color: var(--fg-strong); }
+.md-doc .chunk { display: contents; }
+.img-view .img-box img { max-width: none; }
+.img-view.fit .img-box img { max-width: 100%; max-height: 100%; }
+.img-view.fit .img-box { width: 100%; height: 100%; }

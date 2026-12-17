@@ -3,43 +3,142 @@
 <head>
   <meta charset="utf-8">
   <title>MD Book</title>
-  <!-- 平台共用主題（自動跟隨深色 / 淺色），提供 button、.card、.badge、table.grid 等樣式 -->
   <link rel="stylesheet" href="tooldock://sdk/ui-base.css">
-  <style>
-    body { padding: 24px 28px; max-width: 760px; }
-    .card { margin-bottom: 16px; }
-    #notes { list-style: none; margin: 12px 0 0; padding: 0; }
-    #notes li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
-    #notes li span { flex: 1; }
-    #notes li time { font-size: 11px; color: var(--fg-faint); }
-    #notes li button { min-height: 22px; padding: 0 8px; }
-  </style>
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="markdown.css">
 </head>
 <body>
-  <h1>🧩 MD Book</h1>
-  <p class="muted">MD Book</p>
+  <div id="app">
+    <aside id="side">
+      <div id="bookBar">
+        <select id="bookSel" title="切換書"></select>
+        <button class="ib" id="addBookBtn" title="加入資料夾…">＋</button>
+        <div class="menu-wrap">
+          <button class="ib" id="bookMenuBtn" title="書的選項">⋯</button>
+          <div class="menu right" id="bookMenu" hidden>
+            <button class="item" data-act="addBook">＋ 加入資料夾…</button>
+            <button class="item" data-act="renameBook">重新命名…</button>
+            <button class="item" data-act="revealBook">在檔案管理員中顯示</button>
+            <button class="item" data-act="refreshBook">重新整理</button>
+            <button class="item" data-act="rebuildBook">重建摘要（清除暫存）</button>
+            <button class="item" data-act="writeSummary">把摘要存到書中</button>
+            <div class="sep"></div>
+            <button class="item" data-act="removeBook">從清單移除（不刪除檔案）</button>
+          </div>
+        </div>
+      </div>
+      <div id="sideTabs" role="tablist">
+        <button data-side="files" class="on" role="tab">檔案</button>
+        <button data-side="summary" role="tab">摘要</button>
+        <span class="sp"></span>
+        <button class="ib sm" id="newFileBtn" title="新增 Markdown 檔案">＋</button>
+        <button class="ib sm" id="collapseBtn" title="全部收合">⊟</button>
+      </div>
+      <div id="sidePanels">
+        <div id="filesPanel" class="panel">
+          <div id="tree" tabindex="0" role="tree"><div class="vspace"></div><div class="vrows"></div></div>
+          <div id="treeEmpty" class="faint" hidden></div>
+        </div>
+        <div id="summaryPanel" class="panel" hidden>
+          <div id="summaryBar"><span id="summaryInfo" class="faint"></span><span class="sp"></span><button class="ghost sm" id="writeSummaryBtn" title="寫成書根目錄的 SUMMARY.md">存到書中</button></div>
+          <div class="md-scroll" id="summaryScroll"><article class="md-doc summary-doc" id="summaryDoc"></article></div>
+        </div>
+      </div>
+      <div id="outline">
+        <button id="outlineToggle" class="ohead"><span class="tw">▾</span>大綱</button>
+        <div id="outlineList"></div>
+      </div>
+      <div id="sideResize" title="拖曳調整寬度"></div>
+    </aside>
 
-  <div class="card stack">
-    <h3>呼叫後端</h3>
-    <div class="row">
-      <input id="name" placeholder="輸入名字">
-      <button id="greet">打招呼</button>
-    </div>
-    <div id="greeting" class="muted"></div>
+    <main id="main">
+      <div id="topBar">
+        <button class="ib" id="backBtn" title="上一頁（⌘[）" disabled>←</button>
+        <button class="ib" id="fwdBtn" title="下一頁（⌘]）" disabled>→</button>
+        <div id="tabs" role="tablist"></div>
+        <div id="modeSeg" class="seg" hidden>
+          <button data-mode="read" title="閱讀（⌘E 切換閱讀／編輯）">閱讀</button>
+          <button data-mode="split" title="分割（⌘\）">分割</button>
+          <button data-mode="edit" title="編輯（⌘E）">編輯</button>
+        </div>
+      </div>
+      <div id="mdTools" hidden>
+        <button class="ib" data-act="bold" title="粗體（⌘B）"><b>B</b></button>
+        <button class="ib" data-act="italic" title="斜體（⌘I）"><i>I</i></button>
+        <button class="ib" data-act="strike" title="刪除線（⇧⌘X）"><s>S</s></button>
+        <button class="ib" data-act="code" title="行內程式碼">`</button>
+        <span class="sep"></span>
+        <button class="ib md-h" data-act="h1" title="標題 1">H1</button>
+        <button class="ib md-h" data-act="h2" title="標題 2">H2</button>
+        <button class="ib md-h" data-act="h3" title="標題 3">H3</button>
+        <span class="sep"></span>
+        <button class="ib" data-act="ul" title="項目清單">•</button>
+        <button class="ib" data-act="ol" title="編號清單">1.</button>
+        <button class="ib" data-act="task" title="待辦清單">☑</button>
+        <button class="ib" data-act="quote" title="引用">❝</button>
+        <span class="sep"></span>
+        <button class="ib" data-act="link" title="連結（⌘K）">🔗</button>
+        <button class="ib" data-act="codeBlock" title="程式碼區塊">{ }</button>
+        <button class="ib" data-act="table" title="表格">▦</button>
+        <button class="ib" data-act="hr" title="分隔線">―</button>
+        <span class="sp"></span>
+        <button class="ib" data-act="find" title="尋找／取代（⌘F）">🔍</button>
+        <button class="ghost sm" data-act="save" title="儲存（⌘S）">儲存</button>
+      </div>
+      <div id="extBanner" hidden><span class="t"></span><button class="sm" data-b="reload">重新載入</button><button class="ghost sm" data-b="keep">保留我的版本</button></div>
+      <div id="findBar" hidden>
+        <input id="findInput" placeholder="在文件中尋找" spellcheck="false">
+        <span id="findCount" class="faint"></span>
+        <button class="ib sm" data-f="prev" title="上一個（⇧Enter）">↑</button>
+        <button class="ib sm" data-f="next" title="下一個（Enter）">↓</button>
+        <button class="ghost sm" data-f="replace" title="切換到分割模式取代">取代…</button>
+        <button class="ib sm" data-f="close" title="關閉（Esc）">✕</button>
+      </div>
+      <div id="stage">
+        <div id="empty">
+          <div class="welcome">
+            <div class="big">📚</div>
+            <h2>MD Book</h2>
+            <p class="muted">把一個資料夾當成一本書：左側是檔案與摘要，點選文件開始閱讀。</p>
+            <p><button id="emptyAddBtn">加入資料夾…</button></p>
+            <p class="faint keys">⌘P 快速開啟 · ⌘E 切換閱讀／編輯 · ⌘\ 分割 · ⌘F 尋找 · ⌘[ ⌘] 上一頁／下一頁</p>
+          </div>
+        </div>
+      </div>
+      <div id="status"><span id="stLeft"></span><span class="sp"></span><span id="stRight"></span></div>
+    </main>
   </div>
 
-  <div class="card">
-    <h3>筆記（儲存在 ctx.storage，後端推送更新）</h3>
-    <div class="row">
-      <input id="note" placeholder="新增一則筆記" style="flex:1">
-      <button id="add">新增</button>
-      <button id="export" class="secondary">匯出…</button>
+  <div id="quickOpen" class="overlay" hidden>
+    <div class="qo-box">
+      <input id="qoInput" placeholder="輸入檔名或標題（Enter 開啟，⌘Enter 在新分頁開啟）" spellcheck="false">
+      <div id="qoList"></div>
     </div>
-    <ul id="notes"></ul>
   </div>
 
-  <!-- 提供 window.tooldock -->
+  <div id="modal" class="overlay" hidden>
+    <form class="card modal-box" id="modalForm">
+      <div class="m-title"></div>
+      <input class="m-input" spellcheck="false">
+      <div class="m-err err"></div>
+      <div class="row m-btns"><span class="sp"></span><button type="button" class="secondary" data-m="cancel">取消</button><button type="submit">確定</button></div>
+    </form>
+  </div>
+
+  <div id="ctxMenu" class="menu" hidden></div>
+  <div id="busy" hidden><span class="spinner"></span><span class="t"></span></div>
+
+  <script>var module = { exports: {} };</script>
+  <script src="../node_modules/highlight.js/lib/core.js"></script>
+  <script>window.hljs = module.exports; module = undefined;</script>
   <script src="tooldock://sdk/ui-sdk.js"></script>
+  <script src="vendor/markdown-it.min.js"></script>
+  <script src="md-core.js"></script>
+  <script src="md-render.js"></script>
+  <script src="editor-core.js"></script>
+  <script src="editor.js"></script>
+  <script src="tree.js"></script>
   <script src="app.js"></script>
+  <script src="pdf-view.js"></script>
 </body>
 </html>
