@@ -1191,6 +1191,28 @@ function bindPanes() {
   if (w) $('#panes').style.setProperty('--p2w', `${w}%`);
 }
 
+/* ───────────── 獨立視窗（瀏覽器） ───────────── */
+
+const IS_POPOUT = !!td.popout;
+let popHeld = false;
+
+/**
+ * ToolDock 不讓擴充開新視窗：後端在本機開一個只有本機能連的服務，用預設瀏覽器開啟完整的閱讀器。
+ * 開啟後保持一個進行中的呼叫，瀏覽器視窗都關閉後才結束，這段期間平台不會回收擴充。
+ */
+async function popOut() {
+  if (!st.bookId) { toast('請先開啟一本書', 'warn'); return; }
+  const d = activeDoc();
+  try {
+    await td.invoke('popout.open', { book: st.bookId, rel: d ? d.rel : '' });
+  } catch (err) { fail(err); return; }
+  toast('已用瀏覽器開啟獨立視窗：可以拖到另一個螢幕，按 ⌃⌘F 全螢幕', 'success');
+  if (!popHeld) {
+    popHeld = true;
+    td.invoke('popout.hold').catch(() => {}).finally(() => { popHeld = false; });
+  }
+}
+
 /* ───────────── 全螢幕查看 ───────────── */
 
 function setFull(on) {
@@ -1438,6 +1460,7 @@ function syncChrome() {
   $('#backBtn').disabled = !tab || !tab.back.length;
   $('#fwdBtn').disabled = !tab || !tab.fwd.length;
   renderNav(tab, d);
+  if (IS_POPOUT) document.title = `${d ? `${d.kind === 'md' ? titleOf(d.rel) : C.baseName(d.rel)} · ` : ''}${st.book ? st.book.name : ''} — MD Book`;
   const isMd = !!d && d.kind === 'md';
   $('#modeSeg').hidden = !isMd;
   if (isMd) for (const b of $$('#modeSeg button')) b.classList.toggle('on', b.dataset.mode === d.mode);
@@ -2052,6 +2075,8 @@ function bindUi() {
   $('#backBtn').onclick = () => goHistory(-1);
   $('#navBack').onclick = () => goHistory(-1);
   $('#fullBtn').onclick = () => setFull();
+  $('#popBtn').onclick = popOut;
+  if (IS_POPOUT) { document.documentElement.classList.add('popout'); $('#popBtn').hidden = true; }
   bindPanes();
   $('#fullExit').onclick = () => setFull(false);
   document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('full')) setFull(false); });
@@ -2239,9 +2264,16 @@ async function main() {
     const r = await td.invoke('books.list');
     st.books = r.books || [];
     renderBooks();
-    const id = r.current && st.books.some((b) => b.id === r.current) ? r.current : (st.books[0] && st.books[0].id);
+    // 獨立視窗：開啟網址指定的書與文件
+    const q = new URLSearchParams(location.search);
+    const want = IS_POPOUT && q.get('book');
+    const id = want && st.books.some((b) => b.id === want) ? want
+      : r.current && st.books.some((b) => b.id === r.current) ? r.current : (st.books[0] && st.books[0].id);
     if (id) await openBook(id);
     else syncChrome();
+    const rel = IS_POPOUT && q.get('rel');
+    if (rel && st.fileSet.has(rel) && (!activeDoc() || activeDoc().rel !== rel)) await openPath(rel, { pane: 1, push: false });
+    if (IS_POPOUT) history.replaceState(null, '', location.pathname);
   } catch (err) { fail(err); }
 }
 

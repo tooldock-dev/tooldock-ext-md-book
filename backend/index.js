@@ -14,7 +14,12 @@ const { listDir } = require('./scan');
 const files = require('./files');
 const assets = require('./assets');
 
+const { PopoutServer } = require('./popout');
+
 const MAX_OPEN_BOOKS = 3;
+
+/** @type {import('./popout').PopoutServer | null} */
+let popout = null;
 
 /** @typedef {{ id: string, root: string, name: string, lastFile?: string, openedAt?: number }} BookInfo */
 
@@ -23,6 +28,11 @@ const MAX_OPEN_BOOKS = 3;
 const open = new Map();
 
 exports.activate = (ctx) => {
+  /** 畫面可以呼叫的方法（獨立視窗的本機服務也用同一份） */
+  const handlers = new Map();
+  const handle = (name, fn) => { handlers.set(name, fn); ctx.ui.handle(name, fn); };
+  /** 事件同時送給 ToolDock 畫面與獨立視窗 */
+  const emit = (event, data) => { ctx.ui.emit(event, data); if (popout) popout.broadcast(event, data); };
   let settingsCache = null;
   const settings = () => {
     if (!settingsCache) {
@@ -37,7 +47,7 @@ exports.activate = (ctx) => {
   /** @returns {BookInfo[]} */
   const loadBooks = () => ctx.storage.get('books', []);
   /** @param {BookInfo[]} list */
-  const saveBooks = (list) => { ctx.storage.set('books', list); ctx.ui.emit('books:changed', { books: list, current: ctx.storage.get('current', null) }); };
+  const saveBooks = (list) => { ctx.storage.set('books', list); emit('books:changed', { books: list, current: ctx.storage.get('current', null) }); };
 
   const bookId = (root) => crypto.createHash('sha1').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex').slice(0, 12);
 
@@ -51,7 +61,7 @@ exports.activate = (ctx) => {
     b = new Book(info, {
       dataDir: ctx.paths.data,
       settings,
-      emit: (event, data) => ctx.ui.emit(event, data),
+      emit: (event, data) => emit(event, data),
       log: ctx.log,
     });
     open.set(id, b);
@@ -88,9 +98,9 @@ exports.activate = (ctx) => {
   const abs = (b, rel, opts) => resolveIn(b.root, rel, opts);
 
   // ── 書的清單 ──
-  ctx.ui.handle('books.list', () => ({ books: loadBooks(), current: ctx.storage.get('current', null) }));
-  ctx.ui.handle('books.add', (root) => addBook(root));
-  ctx.ui.handle('books.remove', async (id) => {
+  handle('books.list', () => ({ books: loadBooks(), current: ctx.storage.get('current', null) }));
+  handle('books.add', (root) => addBook(root));
+  handle('books.remove', async (id) => {
     const b = open.get(id);
     if (b) { open.delete(id); await b.dispose(); await b.clearCache().catch(() => {}); } else {
       await fs.promises.rm(path.join(ctx.paths.data, 'books', String(id).replace(/[^a-f0-9]/g, '')), { recursive: true, force: true });
@@ -100,7 +110,7 @@ exports.activate = (ctx) => {
     saveBooks(list);
     return true;
   });
-  ctx.ui.handle('books.rename', (id, name) => {
+  handle('books.rename', (id, name) => {
     const n = String(name || '').trim();
     if (!n) throw new Error('名稱不可為空');
     const list = loadBooks();
@@ -114,7 +124,7 @@ exports.activate = (ctx) => {
   });
 
   // ── 開書、摘要 ──
-  ctx.ui.handle('book.open', async (id) => {
+  handle('book.open', async (id) => {
     const b = await getBook(id);
     ctx.storage.set('current', id);
     const list = loadBooks();
@@ -123,16 +133,16 @@ exports.activate = (ctx) => {
     const snap = await b.open();
     return { ...snap, lastFile: info && info.lastFile, watching: b.watching };
   });
-  ctx.ui.handle('book.snapshot', async (id) => (await getBook(id)).snapshot());
-  ctx.ui.handle('book.refresh', async (id) => { const b = await getBook(id); await b.refresh(); return true; });
-  ctx.ui.handle('book.rebuild', async (id) => {
+  handle('book.snapshot', async (id) => (await getBook(id)).snapshot());
+  handle('book.refresh', async (id) => { const b = await getBook(id); await b.refresh(); return true; });
+  handle('book.rebuild', async (id) => {
     const b = await getBook(id);
     await b.clearCache();
     await b.refresh();
     return b.snapshot();
   });
-  ctx.ui.handle('book.writeSummary', async (id) => (await getBook(id)).writeSummaryToBook());
-  ctx.ui.handle('book.setLast', (id, rel) => {
+  handle('book.writeSummary', async (id) => (await getBook(id)).writeSummaryToBook());
+  handle('book.setLast', (id, rel) => {
     const list = loadBooks();
     const info = list.find((x) => x.id === id);
     if (info && info.lastFile !== rel) { info.lastFile = rel; ctx.storage.set('books', list); }
@@ -140,7 +150,7 @@ exports.activate = (ctx) => {
   });
 
   // ── 檔案樹 ──
-  ctx.ui.handle('tree.list', async (id, dir) => {
+  handle('tree.list', async (id, dir) => {
     const b = await getBook(id);
     const rel = cleanRel(dir || '');
     abs(b, rel);
@@ -148,17 +158,17 @@ exports.activate = (ctx) => {
   });
 
   // ── 檔案 ──
-  ctx.ui.handle('file.read', async (id, rel) => {
+  handle('file.read', async (id, rel) => {
     const b = await getBook(id);
     return files.readText(abs(b, rel));
   });
-  ctx.ui.handle('file.write', async (id, rel, text, opts) => {
+  handle('file.write', async (id, rel, text, opts) => {
     const b = await getBook(id);
     const r = await files.writeText(abs(b, rel, { mustExist: false }), text, opts || {});
     if (!r.conflict) b.touched(cleanRel(rel)).catch(() => {});
     return r;
   });
-  ctx.ui.handle('file.create', async (id, rel, kind) => {
+  handle('file.create', async (id, rel, kind) => {
     const b = await getBook(id);
     const r = cleanRel(rel);
     if (!r) throw new Error('請輸入名稱');
@@ -168,7 +178,7 @@ exports.activate = (ctx) => {
     await b.touched(r);
     return r;
   });
-  ctx.ui.handle('file.rename', async (id, from, to) => {
+  handle('file.rename', async (id, from, to) => {
     const b = await getBook(id);
     const f = cleanRel(from);
     const t = cleanRel(to);
@@ -178,7 +188,7 @@ exports.activate = (ctx) => {
     await b.touched(t);
     return t;
   });
-  ctx.ui.handle('file.trash', async (id, rel) => {
+  handle('file.trash', async (id, rel) => {
     const b = await getBook(id);
     const r = cleanRel(rel);
     if (!r) throw new Error('不能刪除書的根目錄');
@@ -186,13 +196,47 @@ exports.activate = (ctx) => {
     await b.touched(r);
     return true;
   });
-  ctx.ui.handle('file.reveal', async (id, rel) => { const b = await getBook(id); return ctx.shell.showItemInFolder(abs(b, rel)); });
-  ctx.ui.handle('file.openExternal', async (id, rel) => { const b = await getBook(id); return ctx.shell.openPath(abs(b, rel)); });
-  ctx.ui.handle('file.absPath', async (id, rel) => { const b = await getBook(id); return abs(b, rel, { mustExist: false }); });
+  handle('file.reveal', async (id, rel) => { const b = await getBook(id); return ctx.shell.showItemInFolder(abs(b, rel)); });
+  handle('file.openExternal', async (id, rel) => { const b = await getBook(id); return ctx.shell.openPath(abs(b, rel)); });
+  handle('file.absPath', async (id, rel) => { const b = await getBook(id); return abs(b, rel, { mustExist: false }); });
 
   // ── 圖片、PDF ──
-  ctx.ui.handle('asset.image', async (id, rel) => { const b = await getBook(id); return assets.imageDataUrl(abs(b, rel)); });
-  ctx.ui.handle('asset.pdf', async (id, rel) => { const b = await getBook(id); return assets.readPdf(abs(b, rel)); });
+  handle('asset.image', async (id, rel) => { const b = await getBook(id); return assets.imageDataUrl(abs(b, rel)); });
+  handle('asset.pdf', async (id, rel) => { const b = await getBook(id); return assets.readPdf(abs(b, rel)); });
+
+  // ── 獨立視窗（瀏覽器） ──
+  const SETTING_KEYS = Object.keys(require('../package.json').tooldock.contributes.configuration || {});
+  handle('popout.open', async (params = {}) => {
+    if (!popout) {
+      popout = new PopoutServer({
+        root: path.join(__dirname, '..'),
+        handlers,
+        log: ctx.log,
+        extra: {
+          // 瀏覽器中沒有平台 SDK：設定、開啟網址改由後端處理
+          'popout.settings': () => Object.fromEntries(SETTING_KEYS.map((k) => [k, ctx.settings.get(k)])),
+          'popout.openExternal': (url) => {
+            if (!/^https?:\/\//i.test(String(url))) throw new Error('只能開啟 http(s) 網址');
+            return ctx.shell.openExternal(String(url));
+          },
+        },
+      });
+    }
+    await popout.start();
+    const q = {};
+    for (const k of ['book', 'rel']) if (params[k]) q[k] = String(params[k]);
+    const url = popout.url(q);
+    await ctx.shell.openExternal(url);
+    return { port: popout.port };
+  });
+  // ToolDock 畫面開啟獨立視窗後呼叫並等待：瀏覽器視窗都關閉後才結束。這段期間有進行中的呼叫，平台不會回收這個擴充
+  handle('popout.hold', async () => {
+    if (!popout) return true;
+    const p = popout;
+    await p.whenIdle();
+    if (popout === p && !p.server) popout = null;
+    return true;
+  });
 
   // ── 指令 ──
   const current = () => ctx.storage.get('current', null);
@@ -200,7 +244,7 @@ exports.activate = (ctx) => {
     ctx.commands.register('mdBook.open', () => ctx.window.openView('mdBook.main')),
     ctx.commands.register('mdBook.addBook', async () => {
       const info = await addBook();
-      if (info) { await ctx.window.openView('mdBook.main'); ctx.ui.emit('book:switch', { id: info.id }); }
+      if (info) { await ctx.window.openView('mdBook.main'); emit('book:switch', { id: info.id }); }
     }),
     ctx.commands.register('mdBook.rebuild', async () => {
       const id = current();
@@ -222,16 +266,17 @@ exports.activate = (ctx) => {
       settingsCache = null;
       for (const b of open.values()) {
         if (/exclude|useGitignore|maxFiles/.test(key)) { b.makeIgnorer(); b.refresh().catch(() => {}); } else if (/summary/.test(key)) {
-          if (b.rebuildSummary()) { b.scheduleSave(); ctx.ui.emit('book:changed', { bookId: b.id, full: false, dirs: [], files: [], summaryChanged: true, snapshot: b.snapshot() }); }
+          if (b.rebuildSummary()) { b.scheduleSave(); emit('book:changed', { bookId: b.id, full: false, dirs: [], files: [], summaryChanged: true, snapshot: b.snapshot() }); }
         }
       }
-      ctx.ui.emit('settings:changed', { key });
+      emit('settings:changed', { key });
     }),
   );
 };
 
 /** 停用（含自動回收）：把尚未寫入的暫存寫完 */
 exports.deactivate = async () => {
+  if (popout) { popout.close(); popout = null; }
   const list = [...open.values()];
   open.clear();
   await Promise.all(list.map((b) => b.dispose().catch(() => {})));
