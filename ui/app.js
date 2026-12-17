@@ -325,12 +325,24 @@ class Preview {
     this.whenComplete(() => {
       const id = String(hash || '');
       const el = id && (this.art.querySelector(`[id="${CSS.escape(id)}"]`) || this.art.querySelector(`[id="${CSS.escape(id.toLowerCase())}"]`));
-      if (el) this.scroll.scrollTop = Math.max(0, el.offsetTop - 8);
+      if (el) { this.scroll.scrollTop = Math.max(0, el.offsetTop - 8); flash(el); }
       else if (id) toast(`找不到標題：#${id}`, 'warn');
     });
   }
 
   destroy() { this.gen++; this.io.disconnect(); }
+}
+
+/** 讓一個元素閃一下（跳到的標題、返回時剛才點的連結） */
+function flash(el) {
+  el.classList.remove('flash');
+  void el.offsetWidth; // 重新開始動畫
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 2000);
+}
+
+function titleOf(rel) {
+  return (st.book && st.book.titles && st.book.titles[rel]) || C.baseName(rel);
 }
 
 /** 連結解析：file:/// 連到書中的檔案時換成書中的路徑 */
@@ -757,7 +769,9 @@ function onDocClick(e, doc) {
     if (r.type === 'local') {
       const hash = r.hash || '';
       const page = /^page=(\d+)$/.exec(hash);
-      openPath(r.path, { hash: page ? '' : hash, page: page ? Number(page[1]) : undefined, newTab: e.metaKey || e.ctrlKey, dir: r.dir });
+      // 記下點的是第幾個連結：返回時捲到它並閃一下
+      const from = doc.art ? { rel: doc.rel, link: [...doc.art.querySelectorAll('a')].indexOf(a) } : null;
+      openPath(r.path, { hash: page ? '' : hash, page: page ? Number(page[1]) : undefined, newTab: e.metaKey || e.ctrlKey, dir: r.dir, fromLink: from });
     } else if (r.type === 'outside') toast('這個連結不在書的資料夾內，不能開啟', 'warn');
   }
 }
@@ -814,7 +828,7 @@ function dirIndex(dir) {
  * 開啟書中的檔案。
  * 一般在目前的分頁中開啟（像瀏覽器一樣可以上一頁）；目前分頁有未儲存的內容、或 newTab 時開新分頁。
  */
-async function openPath(rel, { hash = '', page, newTab = false, mode, dir = false, push = true, scroll } = {}) {
+async function openPath(rel, { hash = '', page, newTab = false, mode, dir = false, push = true, scroll, fromLink = null } = {}) {
   if (!st.bookId) return;
   let target = rel;
   if (dir || st.dirSet.has(rel) || rel === '') {
@@ -832,7 +846,12 @@ async function openPath(rel, { hash = '', page, newTab = false, mode, dir = fals
     if (r === 0) td.invoke('file.openExternal', st.bookId, target).catch(fail);
     return;
   }
-  const existing = st.tabs.find((t) => t.doc && t.doc.rel === target);
+  // 點文件中的連結：在目前分頁跳轉（可以返回），不切到別的分頁，免得不知道自己在哪；
+  // 別的分頁有這份文件且有未儲存的變更時才切過去
+  const cur0 = activeTab();
+  let existing = st.tabs.find((t) => t.doc && t.doc.rel === target);
+  if (existing && fromLink && !newTab && existing !== cur0 && !existing.doc.dirty) existing = null;
+  if (existing && fromLink && existing === cur0 && !hash && !page) return;
   if (existing) {
     activate(existing.id);
     if (hash && existing.doc.goAnchor) existing.doc.goAnchor(hash);
@@ -841,19 +860,21 @@ async function openPath(rel, { hash = '', page, newTab = false, mode, dir = fals
   }
   const cur = activeTab();
   const reuse = !newTab && cur && cur.doc && !cur.doc.dirty;
+  if (!newTab && cur && cur.doc && cur.doc.dirty) toast(`「${cur.doc.name}」尚未儲存，在新分頁開啟`, 'info');
   const tab = reuse ? cur : { id: `t${++st.seq}`, doc: null, back: [], fwd: [], loadSeq: 0 };
   const seq = ++tab.loadSeq;
   let doc;
   try { doc = await makeDoc(tab, target, { mode, page }); } catch (err) { fail(err); return; }
   if (tab.loadSeq !== seq) { doc.destroy(); return; }
   if (reuse && push && cur.doc) {
-    cur.back.push({ rel: cur.doc.rel, scroll: cur.doc.scrollState(), mode: cur.doc.mode });
+    cur.back.push({ rel: cur.doc.rel, scroll: cur.doc.scrollState(), mode: cur.doc.mode, link: fromLink && fromLink.rel === cur.doc.rel ? fromLink.link : -1 });
     if (cur.back.length > 100) cur.back.shift();
     cur.fwd = [];
   }
   replaceDoc(tab, doc);
   if (!reuse) st.tabs.push(tab);
   activate(tab.id);
+  if (reuse && push) { const b = $('#navBack'); b.classList.remove('pulse'); void b.offsetWidth; b.classList.add('pulse'); }
   if (hash && doc.goAnchor) doc.goAnchor(hash);
   else if (scroll) doc.restoreScroll(scroll);
   td.invoke('book.setLast', st.bookId, target).catch(() => {});
@@ -892,10 +913,51 @@ async function goHistory(dir) {
   if (tab.doc.dirty) { from.push(entry); toast('請先儲存目前的文件', 'warn'); return; }
   let doc;
   try { doc = await makeDoc(tab, entry.rel, { mode: entry.mode }); } catch (err) { fail(err); return; }
-  to.push({ rel: tab.doc.rel, scroll: tab.doc.scrollState(), mode: tab.doc.mode });
+  to.push({ rel: tab.doc.rel, scroll: tab.doc.scrollState(), mode: tab.doc.mode, link: -1 });
   replaceDoc(tab, doc);
   activate(tab.id);
   doc.restoreScroll(entry.scroll);
+  // 返回時：捲到剛才點的連結（不在畫面內時）並閃一下，知道是從哪裡離開的
+  if (entry.link >= 0 && doc.preview) {
+    doc.preview.whenComplete(() => requestAnimationFrame(() => {
+      const a = doc.art.querySelectorAll('a')[entry.link];
+      if (!a) return;
+      const box = doc.scroll.getBoundingClientRect();
+      const r = a.getBoundingClientRect();
+      if (r.top < box.top + 8 || r.bottom > box.bottom - 8) doc.scroll.scrollTop += r.top - box.top - box.height / 3;
+      flash(a);
+    }));
+  }
+}
+
+/** 位置列：返回上一篇（顯示標題）＋書 › 資料夾 › 文件 */
+function renderNav(tab, d) {
+  const bar = $('#navBar');
+  bar.hidden = !d || !st.book;
+  if (bar.hidden) return;
+  const back = $('#navBack');
+  const prev = tab.back[tab.back.length - 1];
+  back.hidden = !prev;
+  if (prev) {
+    back.textContent = `← 返回「${titleOf(prev.rel)}」`;
+    back.title = `回到 ${prev.rel}（⌘[）`;
+  }
+  const nav = $('#crumbs');
+  nav.textContent = '';
+  const add = (label, data, cls) => {
+    if (nav.childNodes.length) { const s = document.createElement('span'); s.className = 'sep'; s.textContent = '›'; nav.append(s); }
+    const b = document.createElement('button');
+    b.className = `crumb${cls ? ` ${cls}` : ''}`;
+    b.textContent = label;
+    if (data != null) b.dataset.crumb = data;
+    nav.append(b);
+    return b;
+  };
+  add(`📚 ${st.book.name}`, '').title = '顯示摘要';
+  const segs = d.rel.split('/');
+  segs.slice(0, -1).forEach((seg, i) => { add(seg, segs.slice(0, i + 1).join('/')).title = '在檔案樹中顯示'; });
+  const last = add(d.kind === 'md' ? titleOf(d.rel) : segs[segs.length - 1], null, 'cur');
+  last.title = d.rel;
 }
 
 async function closeTab(id) {
@@ -938,6 +1000,7 @@ function syncChrome() {
   const d = tab && tab.doc;
   $('#backBtn').disabled = !tab || !tab.back.length;
   $('#fwdBtn').disabled = !tab || !tab.fwd.length;
+  renderNav(tab, d);
   const isMd = !!d && d.kind === 'md';
   $('#modeSeg').hidden = !isMd;
   if (isMd) for (const b of $$('#modeSeg button')) b.classList.toggle('on', b.dataset.mode === d.mode);
@@ -1546,6 +1609,21 @@ function bindUi() {
   });
   $('#tabs').addEventListener('auxclick', (e) => { const t = e.target.closest('.tab'); if (t && e.button === 1) closeTab(t.dataset.id); });
   $('#backBtn').onclick = () => goHistory(-1);
+  $('#navBack').onclick = () => goHistory(-1);
+  $('#crumbs').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-crumb]');
+    if (!b) return;
+    const rel = b.dataset.crumb;
+    if (!rel) { setSide('summary'); return; }
+    setSide('files');
+    await tree.reveal(rel);
+    await tree.toggle(rel, true);
+    tree.select(rel);
+  });
+  // 滑鼠側邊的上一頁／下一頁鍵
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 3) { e.preventDefault(); goHistory(-1); } else if (e.button === 4) { e.preventDefault(); goHistory(1); }
+  });
   $('#fwdBtn').onclick = () => goHistory(1);
   $('#modeSeg').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); const d = activeDoc(); if (b && d && d.setMode) d.setMode(b.dataset.mode); });
   $('#mdTools').addEventListener('mousedown', (e) => { if (e.target.closest('[data-act]')) e.preventDefault(); });
@@ -1646,6 +1724,9 @@ async function writeSummary() {
 function onKey(e) {
   const mod = e.metaKey || e.ctrlKey;
   const inEditor = !!(e.target.closest && e.target.closest('.cm-editor'));
+  if (e.altKey && !mod && !inEditor && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) {
+    e.preventDefault(); goHistory(e.key === 'ArrowLeft' ? -1 : 1); return;
+  }
   const d = activeDoc();
   if (e.key === 'Escape') {
     if (!$('#quickOpen').hidden) { closeQuick(); e.preventDefault(); return; }
