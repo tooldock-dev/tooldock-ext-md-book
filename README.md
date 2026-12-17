@@ -1,8 +1,35 @@
 # 📚 MD Book
 
-ToolDock 擴充：把一個資料夾當成一本書來讀。左側是檔案樹與摘要（由程式產生、連到每一篇的入口 Markdown），右側閱讀或以 CodeMirror 編輯；可以檢視文件中的圖片、PDF 與其他 Markdown 連結，並以中文全文索引搜尋與取代整本書的內容。
+ToolDock 擴充：把一個資料夾當成一本書來讀。
 
-> 狀態：設計中。設計文件：[docs/design/2026-12-17-md-book.md](docs/design/2026-12-17-md-book.md)
+- **檔案樹**：延遲展開、虛擬清單（上萬個檔案也流暢），套用排除清單與 `.gitignore`，檔案變動自動更新；右鍵新增、重新命名、移到垃圾桶、複製連結
+- **摘要**：由程式產生的一份 Markdown 入口文件，每篇都是連結（標題＋簡介），依資料夾分層；暫存在擴充資料夾，開書時立刻顯示。可以「存到書中」成為 `SUMMARY.md`；書中已有手寫的 `SUMMARY.md`（mdBook 格式）時照它的順序，並列出未列入的文件
+- **閱讀**：標題錨點、程式碼上色、表格、待辦清單；文件中的圖片、PDF 卡片；連到其他 Markdown 在工具內開啟並捲到標題，有上一頁／下一頁；找不到的連結標上 ⚠；摘要順序的上一篇／下一篇
+- **跳轉與返回**：點文件中的連結在目前分頁跳轉；上方位置列顯示「← 返回「上一篇標題」」與目前位置（書 › 資料夾 › 文件，點資料夾在檔案樹中展開）；返回時捲回原位置並閃一下剛才點的連結，跳到標題時標題也會閃一下
+- **圖片彈出檢視**：點文件中的圖片或連到圖片的連結（含自動連結）以彈出視窗顯示，滾輪縮放、拖曳移動、雙擊切換符合視窗／實際大小、← → 切換文件中的其他圖片、Esc 關閉；⌘點擊改在分頁開啟
+- **分割畫面**：◫ 按鈕把畫面分成左右兩邊看不同的文件；點哪一邊（頂端藍線），檔案樹、摘要、快速開啟就開到那一邊；⌥點連結或檔案直接開到右側；右側有自己的上一頁、同步捲動、⇄ 對調
+- **文字檔**：`.log`、`.xml`、`.json`、`.yaml` 等文字檔在工具內唯讀顯示（行號、上色、自動換行），文件中的這類路徑也會自動連結
+- **獨立視窗（雙螢幕）**：工具列的 ⧉ 用預設瀏覽器開啟完整的閱讀器（檔案樹、摘要、閱讀、編輯、分割畫面），可以拖到另一個螢幕並全螢幕（⌃⌘F）。ToolDock 目前不讓擴充開新視窗，所以由後端在本機開一個只有本機能連的服務（127.0.0.1，網址帶隨機金鑰換成 cookie）；檔案變動、存檔兩邊同步。瀏覽器視窗都關閉 60 秒後服務自動停止；ToolDock 關閉時獨立視窗會顯示連線中斷
+- **全螢幕查看**：隱藏側欄與工具列，只留位置列與內容
+- **自動連結**：開啟文件時掃描文字與行內程式碼，沒用連結格式寫的路徑（`design/design.md`、`evidence/a.png`、只寫檔名 `rules.md`）只要書中確實有這個檔案就變成連結（虛線底線）；只寫後半段時對到書中路徑結尾相同、離目前文件最近的檔案，對到好幾個無法判斷時不連結。`file:///絕對路徑` 的連結在書的資料夾內時直接在工具內開啟。可以在設定關閉
+- **編輯**：CodeMirror 6（第一次編輯才載入），閱讀／分割／編輯三種模式、同步捲動、工具列、尋找取代（規則運算式、大小寫、整個字）、存檔時檢查外部修改
+- **PDF、圖片**：在分頁中檢視，PDF 可以跳頁（`spec.pdf#page=3`）、縮放、搜尋文字
+- **大綱、快速開啟（⌘P）、文件中尋找（⌘F）**，重新開啟時還原分頁與位置
+
+設計文件：[docs/design/2026-12-17-md-book.md](docs/design/2026-12-17-md-book.md)
+
+| 快捷鍵 | 動作 |
+|---|---|
+| ⌘P | 快速開啟（檔名、標題模糊比對） |
+| ⌘E | 切換閱讀／編輯 |
+| ⌘\ | 分割模式 |
+| ⌘F | 尋找（編輯時為 CodeMirror 的尋找取代） |
+| ⌘S | 儲存 |
+| ⌘[ ⌘]、⌥← ⌥→、滑鼠側鍵 | 上一頁／下一頁 |
+| ⌘W | 關閉分頁 |
+| ⌃⌘F、F11 | 全螢幕查看（Esc 離開） |
+| ⌘⌥\ | 分割畫面（左右兩邊看不同文件） |
+| ⌘B ⌘I ⌘K | 粗體、斜體、連結（編輯時） |
 
 這個專案用 `create-tooldock-extension` 的 `view` 範本建立。
 
@@ -17,6 +44,9 @@ ToolDock 擴充：把一個資料夾當成一本書來讀。左側是檔案樹�
 | `npm run validate` | 檢查 manifest、檔案和相依套件 |
 | `npm run pack` | 打包成 `dist/md-book-<版本>.tbx`，只含正式相依 |
 | `npm run install-local` | 打包並安裝到本機的 ToolDock |
+| `npm test` | 單元測試（摘要、錨點、連結解析、路徑安全、存檔、增量更新） |
+| `npm run bench` | 效能量測（預設產生 3000 篇合成文件；`npm run bench -- <資料夾>` 量測指定的書） |
+| `npm run vendor` | 升級 markdown-it 或 CodeMirror 後重新產生 `ui/vendor/`（需要提交） |
 
 開發模式使用獨立的資料目錄（`ToolDock-ExtDev`），可以和平常使用的 ToolDock 同時開啟，互不干擾。如果想從乾淨的狀態開始，執行 `npm run dev -- --fresh`。
 
@@ -96,11 +126,18 @@ npx tooldock-ext verify dist/md-book-<版本>.tbx --public-key <公鑰字串>
 ## 專案結構
 
 ```
-package.json      manifest（tooldock 欄位：畫面、指令、設定、生命週期）
-backend/index.js  後端：activate(ctx) / deactivate()
-ui/               畫面（如果有）
-.tbxignore        打包時要排除的檔案
-.github/workflows/release.yml  推送 v* tag 時自動發佈
+backend/index.js      ctx.ui.handle 與指令
+backend/book.js       一本書：走訪、暫存、增量更新、檔案監看、摘要
+backend/summary.js    摘要 Markdown 的產生（純函式）
+backend/scan.js       走訪資料夾、檔案樹的一層
+backend/safe-path.js  所有路徑都經過這裡：必須在書的資料夾內
+backend/files.js      讀寫（保留換行與 BOM、衝突檢查）、垃圾桶
+backend/assets.js     圖片 data: URL、PDF
+ui/md-core.js         前後端共用：錨點、標題與簡介擷取、連結解析
+ui/md-render.js       Markdown 轉換（分段、增量）
+ui/app.js             畫面主程式；tree.js 檔案樹；editor.js CodeMirror；pdf-view.js PDF
+ui/vendor/            markdown-it、CodeMirror 打包（npm run vendor 產生）
+scripts/              vendor.js、bench.js、cm-entry.js
 ```
 
 ## 加入函式庫

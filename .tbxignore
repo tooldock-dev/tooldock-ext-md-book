@@ -1,7 +1,27 @@
 # 打包成 .tbx 時要排除的檔案（gitignore 語法的簡化版）
 # 預設已排除：.git、.vscode、dist/、*.tbx、*.map、devDependencies
-# 例如：
-# test/
-# *.psd
 README.md
 jsconfig.json
+docs/
+test/
+scripts/
+# highlight.js：畫面只用到 lib/core.js 與 es/languages/（保留 LICENSE）
+node_modules/highlight.js/scss/
+node_modules/highlight.js/styles/
+node_modules/highlight.js/types/
+node_modules/highlight.js/lib/languages/
+node_modules/highlight.js/*.md
+# pdfjs-dist：只打包 build/pdf.min.mjs、build/pdf.worker.min.mjs、cmaps、standard_fonts、wasm、iccs（保留 LICENSE）
+node_modules/pdfjs-dist/legacy/
+node_modules/pdfjs-dist/web/
+node_modules/pdfjs-dist/types/
+node_modules/pdfjs-dist/image_decoders/
+node_modules/pdfjs-dist/build/pdf.mjs
+node_modules/pdfjs-dist/build/pdf.worker.mjs
+node_modules/pdfjs-dist/build/pdf.renderer.mjs
+node_modules/pdfjs-dist/build/pdf.renderer.min.mjs
+node_modules/pdfjs-dist/build/pdf.sandbox.mjs
+node_modules/pdfjs-dist/build/pdf.sandbox.min.mjs
+node_modules/pdfjs-dist/webpack.mjs
+node_modules/pdfjs-dist/*.md
+node_modules/@napi-rs/
