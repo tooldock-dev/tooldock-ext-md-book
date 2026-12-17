@@ -149,6 +149,88 @@ async function highlightPre(pre) {
   try { code.innerHTML = hljs.highlight(code.textContent, { language: id, ignoreIllegals: true }).value; } catch { /* 維持純文字 */ }
 }
 
+/* ───────────── 數學式（KaTeX）與 Mermaid：用到時才載入 ───────────── */
+
+const scriptLoads = new Map();
+function loadScript(src) {
+  if (!scriptLoads.has(src)) {
+    scriptLoads.set(src, new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => { scriptLoads.delete(src); reject(new Error(`無法載入 ${src}`)); };
+      document.head.append(s);
+    }));
+  }
+  return scriptLoads.get(src);
+}
+
+async function ensureKatex() {
+  if (!document.getElementById('katexCss')) {
+    const l = document.createElement('link');
+    l.id = 'katexCss';
+    l.rel = 'stylesheet';
+    l.href = 'vendor/katex/katex.min.css';
+    document.head.append(l);
+  }
+  await loadScript('vendor/katex/katex.min.js');
+  return window.katex;
+}
+
+async function renderMath(el) {
+  if (el.dataset.done) return;
+  el.dataset.done = '1';
+  const tex = el.dataset.tex || '';
+  try {
+    const katex = await ensureKatex();
+    katex.render(tex, el, { displayMode: el.classList.contains('math-block'), throwOnError: false, trust: false, strict: 'ignore', output: 'htmlAndMathml' });
+  } catch (err) { el.title = errMsg(err); }
+}
+
+const isDark = () => {
+  const c = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+  return !!c && (Number(c[0]) * 0.299 + Number(c[1]) * 0.587 + Number(c[2]) * 0.114) < 128;
+};
+let mermaidReady = null;
+let mermaidSeq = 0;
+function ensureMermaid() {
+  if (!mermaidReady) {
+    mermaidReady = loadScript('vendor/mermaid/mermaid.min.js').then(() => {
+      const m = window.mermaid;
+      // strict：圖表中的 HTML 與點擊事件都不執行
+      m.initialize({ startOnLoad: false, securityLevel: 'strict', theme: isDark() ? 'dark' : 'default', fontFamily: 'inherit' });
+      return m;
+    }, (err) => { mermaidReady = null; throw err; });
+  }
+  return mermaidReady;
+}
+
+/** ```mermaid 程式碼區塊 → 圖；失敗時保留原文並顯示錯誤 */
+async function renderMermaid(pre) {
+  const code = pre.firstElementChild;
+  if (!code || code.dataset.hl) return;
+  code.dataset.hl = '1';
+  const src = code.textContent;
+  const id = `mdbook-mmd-${++mermaidSeq}`;
+  try {
+    const m = await ensureMermaid();
+    const { svg } = await m.render(id, src);
+    if (!pre.isConnected) return;
+    const box = document.createElement('div');
+    box.className = 'mermaid-view';
+    box.innerHTML = svg;
+    box.dataset.line = pre.dataset.line || '';
+    box.title = '雙擊顯示原始碼';
+    box.addEventListener('dblclick', () => { box.replaceWith(pre); pre.classList.add('mermaid-src'); });
+    pre.replaceWith(box);
+  } catch (err) {
+    pre.classList.add('mermaid-err');
+    pre.dataset.err = `Mermaid：${String((err && err.message) || err).split('\n')[0]}`;
+    // 失敗時 mermaid 會在 body 留下暫存的元素
+    for (const x of [document.getElementById(id), document.getElementById(`d${id}`)]) if (x && !x.closest('#app')) x.remove();
+  }
+}
+
 /* ───────────── 預覽（分段繪製、增量更新） ───────────── */
 
 const FIRST_CHUNKS = 3; // 第一次繪製時同步放進畫面的段數，其餘閒置時補上
@@ -169,8 +251,11 @@ class Preview {
       for (const en of entries) {
         if (!en.isIntersecting) continue;
         this.io.unobserve(en.target);
-        if (en.target.tagName === 'IMG') loadImage(en.target, this.ctx);
-        else highlightPre(en.target);
+        const t = en.target;
+        if (t.tagName === 'IMG') loadImage(t, this.ctx);
+        else if (t.classList.contains('math') || t.classList.contains('math-block')) renderMath(t);
+        else if (t.firstElementChild && t.firstElementChild.dataset.lang === 'mermaid') renderMermaid(t);
+        else highlightPre(t);
       }
     }, { root: scroll, rootMargin: '150% 0px' });
   }
@@ -267,6 +352,7 @@ class Preview {
   process(el) {
     for (const img of el.querySelectorAll('img[data-local], img[data-remote]')) this.io.observe(img);
     for (const pre of el.querySelectorAll('pre > code[data-lang]')) if (pre.dataset.lang) this.io.observe(pre.parentElement);
+    for (const m of el.querySelectorAll('.math, .math-block')) this.io.observe(m);
     for (const a of el.querySelectorAll('a[data-href]')) markLink(a, this.ctx.rel);
     autoLinkPaths(el, this.ctx.rel);
   }
@@ -1730,6 +1816,8 @@ function treeContext(n, e) {
   items.push(['新增 Markdown 檔案…', () => newFile(dir)], ['新增資料夾…', () => newFolder(dir)]);
   if (n) {
     items.push('-', ['重新命名…', () => renameEntry(n)], ['移到垃圾桶', () => trashEntry(n)], '-', ['在檔案管理員中顯示', () => td.invoke('file.reveal', st.bookId, n.rel).catch(fail)]);
+    if (n.dir) items.push(['匯出這個資料夾為 PDF…', () => window.MdExport.exportPdf('dir', n.rel)]);
+    else if (C.fileKind(n.rel) === 'md') items.push(['匯出為 PDF…', () => window.MdExport.exportPdf('doc', n.rel)]);
   }
   showMenu(items, e.clientX, e.clientY);
 }
@@ -1787,7 +1875,27 @@ async function newFolder(dir) {
 async function renameEntry(n) {
   const v = await ask(`重新命名「${n.name}」`, n.rel, { validate: badName, selectBase: true });
   if (!v || v.trim() === n.rel) return;
-  const to = await td.invoke('file.rename', st.bookId, n.rel, v.trim().replace(/\/+$/, ''));
+  const want = v.trim().replace(/\/+$/, '');
+  // 其他文件中指向它（或資料夾中的檔案）的連結：詢問是否一併改寫
+  let updateLinks = false;
+  const dirty = st.tabs.filter((t) => t.doc && t.doc.dirty).map((t) => t.doc.rel);
+  try {
+    const plan = await td.invoke('links.renamePlan', st.bookId, n.rel, want);
+    if (plan.links) {
+      const list = plan.files.slice(0, 6).map((f) => `・${f.rel}（${f.count}）`).join('\n') + (plan.files.length > 6 ? `\n…等 ${plan.files.length} 篇` : '');
+      const notes = [];
+      if (plan.textRefs) notes.push(`文字中直接寫的路徑（${plan.textRefs} 處）不會更改。`);
+      const dirtyHit = plan.files.filter((f) => dirty.includes(f.rel));
+      if (dirtyHit.length) notes.push(`有未儲存修改的文件不會更改：${dirtyHit.map((f) => f.rel).join('、')}。`);
+      notes.push('寫入前會備份，可以在搜尋分頁「復原上一次」還原連結。');
+      const r = await confirmBox(`同時更新 ${plan.files.length} 篇文件中的 ${plan.links} 個連結？`, `${list}\n\n${notes.join('\n')}`, ['更新連結', '只重新命名', '取消']);
+      if (r === 2 || r == null || r < 0) return;
+      updateLinks = r === 0;
+    }
+  } catch (err) { console.warn(err); }
+  const res = await td.invoke('file.rename', st.bookId, n.rel, want, { updateLinks, skip: dirty });
+  const to = res.to;
+  if (res.links) toast(`已重新命名，並更新 ${res.files} 篇文件中的 ${res.links} 個連結${res.skipped.length ? `；略過 ${res.skipped.length} 篇` : ''}`, res.skipped.length ? 'warn' : 'success');
   for (const t of st.tabs) {
     const d = t.doc;
     if (!d) continue;
@@ -2025,6 +2133,7 @@ function bindUi() {
         case 'rebuildBook': if (id) { busy('正在重建摘要…'); try { applySnapshot(await td.invoke('book.rebuild', id)); renderSummary(); updateStatusBar(); } finally { busy(); } toast('已重建摘要', 'success'); } break;
         case 'writeSummary': await writeSummary(); break;
         case 'checkLinks': await window.MdSearch.checkLinks(); break;
+        case 'exportBook': await window.MdExport.exportPdf('book'); break;
         case 'searchBook': window.MdSearch.openBookSearch(''); break;
         case 'removeBook': {
           if (!id) return;
@@ -2272,6 +2381,7 @@ async function main() {
   bindUi();
   bindEvents();
   window.MdSearch.bindSearchPanel();
+  window.MdExport.bindExportShare();
   await loadSettings();
   try {
     const r = await td.invoke('books.list');

@@ -223,6 +223,44 @@
     return { links, refs };
   }
 
+  /**
+   * 文件中每個連結網址的位置（重新命名時改寫連結用）：[{ href, offset, line }]，offset 是 href 在全文中的位置。
+   * 範圍和 extractLinks 相同：[文字](網址)、![圖](網址)、參照式定義；略過程式碼區塊與行內程式碼。
+   */
+  function findLinkHrefs(text) {
+    const src = String(text || '');
+    const lines = src.split('\n');
+    const out = [];
+    let fence = null;
+    let off = 0;
+    for (let i = 0; i < lines.length; off += lines[i].length + 1, i++) {
+      const line = lines[i];
+      if (fence) {
+        const f = FENCE.exec(line);
+        if (f && f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+        continue;
+      }
+      const f = FENCE.exec(line);
+      if (f) { fence = f[1]; continue; }
+      if (/^( {4}|\t)/.test(line) && !line.trim().startsWith('-')) continue;
+      const rd = REFDEF_RE.exec(line);
+      if (rd) {
+        const at = line.indexOf(rd[1], line.indexOf(']:') + 2);
+        if (at >= 0) out.push({ href: rd[1], offset: off + at, line: i + 1 });
+        continue;
+      }
+      const noCode = line.replace(/`+[^`]*`+/g, (x) => ' '.repeat(x.length));
+      LINK_RE.lastIndex = 0;
+      let m;
+      while ((m = LINK_RE.exec(noCode))) {
+        let at = m.index + m[0].indexOf('](') + 2;
+        while (line[at] === ' ' || line[at] === '\t' || line[at] === '<') at++;
+        if (line.startsWith(m[2], at)) out.push({ href: m[2], offset: off + at, line: i + 1 });
+      }
+    }
+    return out;
+  }
+
   /* ───────────── 前後文 ───────────── */
 
   /** 一行中符合的位置做成片段：{ text, marks: [[start, end]] }；太長時取符合處前後 */
@@ -245,6 +283,6 @@
 
   return {
     norm, eachToken, eachTokenNorm, tokenize, queryTokens, parseQuery, escRe, makeMatcher, expandReplace, findAll, termMatcher,
-    splitSections, extractLinks, snippet,
+    splitSections, extractLinks, findLinkHrefs, snippet,
   };
 }));

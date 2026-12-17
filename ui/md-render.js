@@ -115,6 +115,75 @@
     }
   }
 
+  /**
+   * 行內數學式 $...$（pandoc 規則，避免把金額、變數當成數學式）：
+   * 開頭的 $ 後面不能是空白，結尾的 $ 前面不能是空白、後面不能是數字；\$ 是一般的錢字號
+   */
+  function mathInline(state, silent) {
+    const src = state.src;
+    const start = state.pos;
+    if (src.charCodeAt(start) !== 0x24 || src.charCodeAt(start + 1) === 0x24) return false;
+    const first = src.charCodeAt(start + 1);
+    if (!first || first === 0x20 || first === 0x09 || first === 0x0a) return false;
+    // 下一個沒有跳脫的 $ 一定要是結尾，否則不是數學式（「$5 或 $10」）
+    let end = start + 1;
+    for (;;) {
+      end = src.indexOf('$', end);
+      if (end < 0 || end >= state.posMax) return false;
+      if (src.charCodeAt(end - 1) === 0x5c) { end++; continue; } // \$
+      break;
+    }
+    const before = src.charCodeAt(end - 1);
+    if (before === 0x20 || before === 0x09 || before === 0x0a) return false;
+    if (/[A-Za-z0-9]/.test(src[end + 1] || '')) return false; // $HOME、$10
+    const body = src.slice(start + 1, end);
+    // 中文只能出現在 \text{} 裡（避免「$10，$」這種金額被當成數學式）
+    if (/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/.test(body.replace(/\\(?:text|mbox|mathrm|textrm)\{[^}]*\}/g, ''))) return false;
+    if (!silent) {
+      const t = state.push('math_inline', 'span', 0);
+      t.content = body;
+      t.markup = '$';
+    }
+    state.pos = end + 1;
+    return true;
+  }
+
+  /** 區塊數學式：$$ 開頭的行到 $$ 結尾的行（也可以在同一行） */
+  function mathBlock(state, startLine, endLine, silent) {
+    let pos = state.bMarks[startLine] + state.tShift[startLine];
+    let max = state.eMarks[startLine];
+    if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+    if (pos + 2 > max || state.src.slice(pos, pos + 2) !== '$$') return false;
+    if (silent) return true;
+    pos += 2;
+    let firstLine = state.src.slice(pos, max);
+    let lastLine = '';
+    let next = startLine;
+    let found = false;
+    if (firstLine.trim().endsWith('$$')) {
+      firstLine = firstLine.trim().slice(0, -2);
+      found = true;
+    }
+    while (!found) {
+      next++;
+      if (next >= endLine) break;
+      pos = state.bMarks[next] + state.tShift[next];
+      max = state.eMarks[next];
+      if (pos < max && state.sCount[next] < state.blkIndent) break;
+      const line = state.src.slice(pos, max).trim();
+      if (line.endsWith('$$')) { lastLine = line.slice(0, -2); found = true; }
+    }
+    if (!found) return false;
+    state.line = next + 1;
+    const t = state.push('math_block', 'div', 0);
+    t.block = true;
+    t.content = [firstLine, next > startLine + 1 ? state.getLines(startLine + 1, next, state.tShift[startLine], true) : '', lastLine]
+      .filter((x, i) => x.trim() || i === 1).join('\n').trim();
+    t.map = [startLine, state.line];
+    t.markup = '$$';
+    return true;
+  }
+
   const fenceLang = (t) => String(t.info || '').trim().split(/\s+/)[0].toLowerCase();
 
   /** front matter 換成等量的空行（行號不變、不顯示） */
@@ -137,15 +206,23 @@
     md.linkify.tlds('biz|com|edu|gov|net|org|pro|info|name|shop|io|dev|app|ai|co|tw|cn|jp|hk|uk|us|de|fr'.split('|'), false);
     md.block.ruler.before('paragraph', 'pagebreak', pagebreakRule, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
     md.core.ruler.push('task_list', taskRule);
+    // 數學式（KaTeX）與 Mermaid：轉換時只放原文，畫面捲到時才延遲載入函式庫繪製（ui/app.js）
+    md.inline.ruler.after('escape', 'math_inline', mathInline);
+    md.block.ruler.before('fence', 'math_block', mathBlock, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
     md.core.ruler.push('heading_ids', headingRule);
 
     const esc = md.utils.escapeHtml;
     md.renderer.rules.pagebreak = (toks, idx, opts, env, slf) => `<div class="page-break"${slf.renderAttrs(toks[idx])}></div>\n`;
     md.renderer.rules.task_checkbox = (toks, idx) => `<input type="checkbox" disabled${toks[idx].meta.checked ? ' checked' : ''}> `;
 
+    md.renderer.rules.math_inline = (toks, idx) => `<span class="math" data-tex="${esc(toks[idx].content)}">$${esc(toks[idx].content)}$</span>`;
+    md.renderer.rules.math_block = (toks, idx, opts, env, slf) => `<div class="math-block"${slf.renderAttrs(toks[idx])} data-tex="${esc(toks[idx].content)}">$$${esc(toks[idx].content)}$$</div>\n`;
     md.renderer.rules.fence = (toks, idx, opts, env, slf) => {
       const t = toks[idx];
       const lang = fenceLang(t);
+      if (lang === 'math' || lang === 'latex' || lang === 'katex') {
+        return `<div class="math-block"${slf.renderAttrs(t)} data-tex="${esc(t.content)}"><pre><code>${esc(t.content)}</code></pre></div>\n`;
+      }
       const cls = lang ? ` class="language-${esc(lang)}"` : '';
       return `<pre${slf.renderAttrs(t)}><code${cls} data-lang="${esc(lang)}">${esc(t.content)}</code></pre>\n`;
     };
