@@ -1,6 +1,6 @@
 {
   "name": "md-book",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "以資料夾閱讀 Markdown 文件集：檔案樹、摘要入口文件、文件間連結、圖片與 PDF 檢視、編輯預覽、中文全文搜尋與整本書取代",
   "main": "backend/index.js",
   "private": true,
