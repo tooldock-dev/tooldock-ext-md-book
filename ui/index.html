@@ -67,10 +67,6 @@
           <div class="md-scroll" id="summaryScroll"><article class="md-doc summary-doc" id="summaryDoc"></article></div>
         </div>
       </div>
-      <div id="outline">
-        <button id="outlineToggle" class="ohead"><span class="tw">▾</span>大綱</button>
-        <div id="outlineList"></div>
-      </div>
       <div id="sideResize" title="拖曳調整寬度"></div>
     </aside>
 
@@ -127,6 +123,11 @@
       </div>
       <div id="panes">
       <div id="stage">
+        <!-- 大綱：浮在目前文件的左上角，不跟內容捲動（renderOutline 會把它移到使用中的文件裡） -->
+        <div id="outline" hidden>
+          <button id="outlineToggle" class="ohead" title="收合／展開大綱"><span class="tw">▾</span>大綱</button>
+          <div id="outlineList"></div>
+        </div>
         <div id="empty">
           <div class="welcome">
             <div class="big">📚</div>

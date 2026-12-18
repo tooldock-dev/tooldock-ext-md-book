@@ -16,7 +16,8 @@
   }
 }
 
-html, body { height: 100%; overflow: hidden; }
+/* clip（不是 hidden）：hidden 仍可被 scrollIntoView／focus 捲動，整頁上移後側欄分頁列、上方工具列會被捲出畫面 */
+html, body { height: 100%; overflow: clip; }
 [hidden] { display: none !important; }
 .sp { flex: 1; }
 button.sm { min-height: 22px; padding: 0 8px; font-size: 12px; }
@@ -26,13 +27,14 @@ button.sm { min-height: 22px; padding: 0 8px; font-size: 12px; }
 .ib.sm { min-width: 22px; min-height: 22px; font-size: 12px; }
 .ib.on { background: var(--bg-active); color: var(--fg-strong); }
 
-#app { display: grid; grid-template-columns: var(--side-w) 1fr; height: 100vh; }
+/* 列高固定為視窗高度：預設的 auto 列會被內容（例如很長的大綱）撐高，右側內容區跟著變高而失去捲軸 */
+#app { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: clip; }
 
 /* ───── 側欄 ───── */
-#side { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--bg-elevated); border-right: 1px solid var(--border); }
-#bookBar { display: flex; align-items: center; gap: 2px; padding: 6px 6px 4px 8px; }
+#side { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-elevated); border-right: 1px solid var(--border); }
+#bookBar { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px 6px 4px 8px; }
 #bookSel { flex: 1; min-width: 0; min-height: 26px; font-weight: 600; }
-#sideTabs { display: flex; align-items: center; gap: 2px; padding: 0 6px 0 8px; border-bottom: 1px solid var(--border); }
+#sideTabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 8px; border-bottom: 1px solid var(--border); }
 #sideTabs > button[data-side] { padding: 6px 8px 5px; min-height: 0; background: transparent; color: var(--fg-muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; font-size: 12px; }
 #sideTabs > button[data-side].on { color: var(--fg-strong); border-bottom-color: var(--accent); }
 #sidePanels { position: relative; flex: 1; min-height: 80px; }
@@ -67,13 +69,25 @@ button.sm { min-height: 22px; padding: 0 8px; font-size: 12px; }
 .summary-doc li > a, .summary-doc li > strong > a, .summary-doc li > p > a { font-size: 13px; }
 .summary-doc a.current { background: var(--bg-active); color: var(--fg-strong); border-radius: 3px; padding: 0 3px; margin: 0 -3px; }
 
-#outline { flex: none; display: flex; flex-direction: column; max-height: 40%; border-top: 1px solid var(--border); }
-#outline .ohead { display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; background: transparent; color: var(--fg-muted); border: 0; border-radius: 0; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+/* 大綱：浮在文件左上角（在 .md-view 裡、捲動區外，所以不跟內容捲動）；文字太長以「…」截斷，滑過看完整標題 */
+:root { --ol-w: 220px; --ol-gap: 8px; }
+#outline { position: absolute; z-index: 4; top: var(--ol-gap); left: var(--ol-gap); width: var(--ol-w); max-height: calc(100% - var(--ol-gap) * 2); display: flex; flex-direction: column; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .2); }
+.md-view.mode-split #outline { left: calc(var(--split, 50%) + var(--ol-gap)); }
+#outline.shut { width: auto; }
+#outline .ohead { flex: none; display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 10px 0 8px; background: transparent; color: var(--fg-muted); border: 0; border-radius: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+#outline .ohead:hover { color: var(--fg-strong); }
 #outline .ohead .tw { width: 12px; font-size: 10px; }
-#outline.collapsed .ohead .tw { transform: rotate(-90deg); }
-#outline.collapsed #outlineList { display: none; }
-#outlineList { overflow: auto; padding: 0 0 6px; font-size: 12px; }
+#outline.shut .ohead .tw { transform: rotate(-90deg); }
+#outline.shut #outlineList { display: none; }
+#outlineList { min-height: 0; overflow: auto; padding: 0 0 6px; font-size: 12px; border-top: 1px solid var(--border); }
 #outlineList .o { padding: 2px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+/* 讓出大綱的位置，內容不被蓋住：畫面夠寬時文件照樣置中，不夠寬才往右移 */
+.md-view.has-ol { --ol-room: calc(var(--ol-w) + var(--ol-gap) * 2); }
+.md-view.has-ol.ol-mini { --ol-room: 0px; }
+.md-view.has-ol .pv-pane .md-doc, .md-view.has-ol .doc-foot, .md-view.has-ol .backlinks { margin-left: max(var(--ol-room), calc((100% - var(--read-width)) / 2)); margin-right: auto; }
+.md-view.has-ol.ol-mini .pv-pane .md-doc { padding-top: 40px; } /* 收合時只剩左上角的小按鈕，內容往下讓一點 */
+.md-view.has-ol.mode-edit .ed-pane { left: var(--ol-room); width: auto; right: 0; }
+.md-view.has-ol.mode-edit.ol-mini .cm-content { padding-top: 36px; }
 #outlineList .o:hover { background: var(--bg-hover); }
 #outlineList .o.cur { color: var(--accent); }
 #outlineList .o.l1 { font-weight: 600; }
