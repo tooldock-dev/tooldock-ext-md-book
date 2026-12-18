@@ -750,6 +750,8 @@ class MdDoc {
     if (this.editor) this.editor.destroy();
     this.checkDirty.cancel();
     this.schedulePreview.cancel();
+    const ol = $('#outline', this.el); // 大綱元素是共用的：先移回 #stage，免得跟著文件一起被移除
+    if (ol) { ol.hidden = true; $('#stage').append(ol); }
     this.el.remove();
   }
 }
@@ -1780,13 +1782,43 @@ function markSummary(scroll = true) {
 }
 
 let outlineItems = [];
+/** 大綱浮在使用中文件的左上角；不是 Markdown 或沒有標題時不顯示 */
+function showOutline(d, on) {
+  const box = $('#outline');
+  for (const v of $$('.md-view.has-ol')) if (!on || v !== d.el) v.classList.remove('has-ol');
+  box.hidden = !on;
+  if (!on) return;
+  if (box.parentElement !== d.el) { d.el.append(box); box.classList.remove('peek'); }
+  d.el.classList.add('has-ol');
+  olResize.disconnect();
+  olResize.observe(d.el);
+  olResize.observe($('.pv-pane', d.el));
+  syncOutlineSize();
+}
+
+/** 內容區太窄（< 640px，例如窄視窗的分割模式）時大綱只留左上角的小按鈕，點開才暫時浮在內容上；收合時不讓出位置 */
+const OL_NARROW = 640;
+const olResize = new ResizeObserver(() => syncOutlineSize());
+function syncOutlineSize() {
+  const box = $('#outline');
+  const v = box.parentElement;
+  if (box.hidden || !v || !v.classList.contains('md-view')) return;
+  const w = v.classList.contains('mode-edit') ? v.clientWidth : $('.pv-pane', v).clientWidth;
+  const narrow = w > 0 && w < OL_NARROW;
+  const shut = box.classList.contains('collapsed') || (narrow && !box.classList.contains('peek'));
+  v.classList.toggle('ol-narrow', narrow);
+  v.classList.toggle('ol-mini', shut || narrow);
+  box.classList.toggle('shut', shut);
+}
+
 function renderOutline() {
   const d = activeDoc();
   const list = $('#outlineList');
-  if (!d || d.kind !== 'md') { outlineItems = []; list.innerHTML = '<div class="empty">沒有大綱</div>'; return; }
+  if (!d || d.kind !== 'md') { outlineItems = []; list.innerHTML = ''; showOutline(d, false); return; }
   const hs = C.extractMeta(d.getText(), { maxLevel: 4 }).headings;
   outlineItems = hs;
-  if (!hs.length) { list.innerHTML = '<div class="empty">這份文件沒有標題</div>'; return; }
+  if (!hs.length) { list.innerHTML = ''; showOutline(d, false); return; }
+  showOutline(d, true);
   const min = Math.min(...hs.map((h) => h.level));
   list.innerHTML = hs.map((h, i) => `<div class="o l${h.level}" data-i="${i}" style="padding-left:${8 + (h.level - min) * 12}px" title="${esc(h.text)}">${esc(h.text || '（空白標題）')}</div>`).join('');
   markOutline(d);
@@ -2167,8 +2199,13 @@ function bindUi() {
   $('#writeSummaryBtn').onclick = () => writeSummary();
   $('#outlineToggle').onclick = () => {
     const o = $('#outline');
-    o.classList.toggle('collapsed');
-    localStorage.setItem('mdbook:outline', o.classList.contains('collapsed') ? '0' : '1');
+    const v = o.parentElement;
+    if (v && v.classList.contains('ol-narrow')) o.classList.toggle('peek'); // 窄畫面：暫時打開，不記住
+    else {
+      o.classList.toggle('collapsed');
+      localStorage.setItem('mdbook:outline', o.classList.contains('collapsed') ? '0' : '1');
+    }
+    syncOutlineSize();
   };
   if (localStorage.getItem('mdbook:outline') === '0') $('#outline').classList.add('collapsed');
   $('#outlineList').addEventListener('click', (e) => {
