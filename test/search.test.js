@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const S = require('../ui/search-core');
+const C = require('../ui/md-core');
 const { SearchEngine } = require('../backend/search-engine');
 const { LinkGraph, anchorOk } = require('../backend/links');
 const { parseFile } = require('../backend/book');
@@ -19,13 +20,19 @@ function makeBook(filesMap) {
   return { root: fs.realpathSync(root), dir: fs.mkdtempSync(path.join(os.tmpdir(), 'mdbook-d-')) };
 }
 
-function listOf(root) {
+function listOf(root, { allKinds = false } = {}) {
   const out = [];
   const walk = (d) => {
     for (const e of fs.readdirSync(path.join(root, d), { withFileTypes: true })) {
       const rel = d ? `${d}/${e.name}` : e.name;
       if (e.isDirectory()) walk(rel);
-      else if (/\.md$/.test(e.name)) { const st = fs.statSync(path.join(root, rel)); out.push({ rel, mtimeMs: st.mtimeMs, size: st.size, title: '', tags: [] }); }
+      else {
+        const kind = C.fileKind(e.name);
+        if (allKinds || kind === 'md') {
+          const st = fs.statSync(path.join(root, rel));
+          out.push({ rel, kind, mtimeMs: st.mtimeMs, size: st.size, title: '', tags: [] });
+        }
+      }
     }
   };
   walk('');
@@ -210,4 +217,157 @@ test('連結圖：反向連結（含自動連結）、斷掉的檔案與錨點',
   assert.ok(anchorOk(['系統需求'], '系統需求'));
   assert.ok(anchorOk(['setup-guide'], 'Setup Guide'));
   assert.ok(anchorOk([], 'L12'));
+});
+
+test('路徑 glob 比對：單層、兩層、多層、0 層 **、邊界、大括號與排除', () => {
+  const files = [
+    'README.md',
+    'md/xx.md',
+    'md/a.md',
+    'md/sub/xx.md',
+    'md/sub/a.md',
+    'md/sub/deep/xx.md',
+    'md/sub/app.log',
+    'md/my-xx.md',
+    'md2/xx.md',
+    'other/xx.md',
+  ];
+  const pick = (pat) => {
+    const fn = S.compilePathPattern(pat);
+    return files.filter((f) => fn(f));
+  };
+  // 單層
+  assert.deepStrictEqual(pick('/md/*'), ['md/xx.md', 'md/a.md', 'md/my-xx.md']);
+  assert.deepStrictEqual(pick('/md/*.md'), ['md/xx.md', 'md/a.md', 'md/my-xx.md']);
+  // 根目錄單層 vs 任意層
+  assert.deepStrictEqual(pick('/*.md'), ['README.md']);
+  assert.ok(pick('*.md').includes('md/sub/deep/xx.md'));
+  // 剛好兩層
+  assert.deepStrictEqual(pick('/md/*/*'), ['md/sub/xx.md', 'md/sub/a.md', 'md/sub/app.log']);
+  // 多層（不含 md2）
+  assert.deepStrictEqual(pick('/md/**'), ['md/xx.md', 'md/a.md', 'md/sub/xx.md', 'md/sub/a.md', 'md/sub/deep/xx.md', 'md/sub/app.log', 'md/my-xx.md']);
+  assert.deepStrictEqual(pick('/md/'), pick('/md/**'));
+  assert.deepStrictEqual(pick('/md'), pick('/md/**'));
+  // 多層含 0 層
+  assert.deepStrictEqual(pick('/md/**/xx.md'), ['md/xx.md', 'md/sub/xx.md', 'md/sub/deep/xx.md']);
+  // 子資料夾下的所有層
+  assert.deepStrictEqual(pick('/md/*/'), ['md/sub/xx.md', 'md/sub/a.md', 'md/sub/deep/xx.md', 'md/sub/app.log']);
+  // 大括號與 ?
+  assert.deepStrictEqual(pick('/md/**/*.{log,txt}'), ['md/sub/app.log']);
+  assert.deepStrictEqual(pick('/md/?.md'), ['md/a.md']);
+  // 排除與 !
+  const flt = S.compilePathFilter({ include: '/md/**, !/md/sub/deep/**', exclude: '*.log' });
+  assert.deepStrictEqual(files.filter((f) => flt.test(f)), ['md/xx.md', 'md/a.md', 'md/sub/xx.md', 'md/sub/a.md', 'md/my-xx.md']);
+});
+
+test('查詢語法：裸路徑 glob、-path:、保留 /regex/、URL 不誤判', () => {
+  let q = S.parseQuery('/md/**/xx.md');
+  assert.strictEqual(q.regex, null);
+  assert.deepStrictEqual(q.paths, ['/md/**/xx.md']);
+  assert.deepStrictEqual(q.terms, []);
+
+  q = S.parseQuery('/md/*/* 關鍵字 -/md/draft/** -path:old/');
+  assert.strictEqual(q.regex, null);
+  assert.deepStrictEqual(q.paths, ['/md/*/*']);
+  assert.deepStrictEqual(q.excludePaths, ['/md/draft/**', 'old/']);
+  assert.deepStrictEqual(q.terms.map((t) => t.text), ['關鍵字']);
+
+  q = S.parseQuery('/md/*/');
+  assert.strictEqual(q.regex, null);
+  assert.deepStrictEqual(q.paths, ['/md/*/']);
+
+  // 既有 /regex/ 相容性
+  assert.deepStrictEqual(S.parseQuery('/md/').regex, { source: 'md', flags: '' });
+  assert.deepStrictEqual(S.parseQuery('/HTTP_\\w+/').regex, { source: 'HTTP_\\w+', flags: '' });
+  assert.deepStrictEqual(S.parseQuery('/^##\\s/i').regex, { source: '^##\\s', flags: 'i' });
+  assert.ok(S.parseQuery('/a(b/').error);
+
+  // { regex: true } 強制當規則運算式
+  q = S.parseQuery('md/.*\\.md', { regex: true });
+  assert.deepStrictEqual(q.regex, { source: 'md/.*\\.md', flags: '' });
+
+  // URL 不是路徑 glob
+  assert.strictEqual(S.isPathGlob('https://example.com/a?b=1'), false);
+  assert.strictEqual(S.isPathGlob('/md/**/xx.md'), true);
+  assert.strictEqual(S.isPathGlob('*.log'), true);
+});
+
+test('SearchEngine：單層/多層/兩層 glob、目標切換、log/txt 納入、圖片/PDF 排除、快取與取代', async () => {
+  const longLog = Array.from({ length: 220 }, (_, i) => (i === 209 ? '# not-a-heading NEEDLE_LOG here' : `log line ${i + 1}`)).join('\n') + '\n';
+  const { root, dir } = makeBook({
+    'md/xx.md': '# 根層\n\nneedle_md 根層內容\n',
+    'md/a/xx.md': '# 第二層\n\nneedle_md 第二層內容\n',
+    'md/a/b/xx.md': '# 第三層\n\nneedle_md 第三層內容\n',
+    'md/a/app.log': longLog,
+    'md/a/notes.txt': 'plain text NEEDLE_TXT\n',
+    'md/pic.png': 'binary needle_md',
+    'md/doc.pdf': '%PDF needle_md',
+    'md2/xx.md': '# 其他資料夾\n\nneedle_md 其他內容\n',
+  });
+  const e = new SearchEngine({ root, dir });
+  await e.sync(listOf(root, { allKinds: true }));
+
+  // 圖片與 PDF 完全排除
+  let r = await e.query('/md/**');
+  assert.strictEqual(r.filesOnly, true);
+  assert.deepStrictEqual(r.docs.map((d) => d.rel).sort(), [
+    'md/a/app.log', 'md/a/b/xx.md', 'md/a/notes.txt', 'md/a/xx.md', 'md/xx.md',
+  ]);
+  assert.strictEqual(r.docsTotal, 5);
+
+  // /md/**/xx.md（純路徑）
+  r = await e.query('/md/**/xx.md');
+  assert.strictEqual(r.filesOnly, true);
+  assert.deepStrictEqual(r.docs.map((d) => d.rel).sort(), ['md/a/b/xx.md', 'md/a/xx.md', 'md/xx.md']);
+
+  // /md/**/xx.md + 關鍵字（排除 md2）
+  r = await e.query('/md/**/xx.md needle_md');
+  assert.strictEqual(r.filesOnly, false);
+  assert.deepStrictEqual(r.items.map((x) => x.rel).sort(), ['md/a/b/xx.md', 'md/a/xx.md', 'md/xx.md']);
+
+  // /md/*/*（剛好兩層）
+  r = await e.query('/md/*/*');
+  assert.deepStrictEqual(r.docs.map((d) => d.rel).sort(), ['md/a/app.log', 'md/a/notes.txt', 'md/a/xx.md']);
+
+  // /md/*（單層）
+  r = await e.query('/md/*');
+  assert.deepStrictEqual(r.docs.map((d) => d.rel), ['md/xx.md']);
+
+  // target: files / content / all 切換（同一個關鍵字不可吃到舊快取）
+  r = await e.query('needle_md', { include: '/md/*', target: 'content' });
+  assert.deepStrictEqual(r.docs, []);
+  assert.deepStrictEqual(r.items.map((x) => x.rel), ['md/xx.md']);
+
+  r = await e.query('needle_md', { include: '/md/*/*', target: 'content' });
+  assert.deepStrictEqual(r.docs, []);
+  assert.deepStrictEqual(r.items.map((x) => x.rel), ['md/a/xx.md']);
+
+  r = await e.query('xx', { include: '/md/**', target: 'files' });
+  assert.strictEqual(r.filesOnly, true);
+  assert.deepStrictEqual(r.items, []);
+  assert.deepStrictEqual(r.docs.map((d) => d.rel).sort(), ['md/a/b/xx.md', 'md/a/xx.md', 'md/xx.md']);
+
+  // log 與 txt 可搜內容，超過 200 行且 # 不會變成標題區段
+  r = await e.query('NEEDLE_LOG');
+  assert.deepStrictEqual(r.items.map((x) => x.rel), ['md/a/app.log']);
+  assert.strictEqual(r.items[0].path, '');
+  assert.strictEqual(r.items[0].snippets[0].line, 210);
+
+  r = await e.query('NEEDLE_TXT', { include: '/md/**/*.txt' });
+  assert.deepStrictEqual(r.items.map((x) => x.rel), ['md/a/notes.txt']);
+
+  // regex + 路徑範圍併用
+  r = await e.query('needle_md', { regex: true, include: '/md/*/*' });
+  assert.deepStrictEqual(r.items.map((x) => x.rel), ['md/a/xx.md']);
+
+  // regex + target: files
+  r = await e.query('\\.log$', { regex: true, target: 'files', include: '/md/**' });
+  assert.strictEqual(r.filesOnly, true);
+  assert.deepStrictEqual(r.docs.map((d) => d.rel), ['md/a/app.log']);
+
+  // replacePreview 使用 glob
+  let p = await e.replacePreview({ find: 'needle_md', replace: 'NEW', include: '/md/*' });
+  assert.deepStrictEqual(p.files.map((f) => f.rel), ['md/xx.md']);
+  p = await e.replacePreview({ find: 'needle_md', replace: 'NEW', include: '/md/**/xx.md', exclude: '/md/a/b/**' });
+  assert.deepStrictEqual(p.files.map((f) => f.rel).sort(), ['md/a/xx.md', 'md/xx.md']);
 });

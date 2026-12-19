@@ -83,7 +83,7 @@ class Book {
       bookId: this.id,
       root: this.root,
       dir: this.dir,
-      list: () => this.mdList(),
+      list: () => this.searchList(),
       onProgress: (p) => this.env.emit('index:progress', { bookId: this.id, ...p }),
       log: env.log,
     });
@@ -94,6 +94,24 @@ class Book {
   mdList() {
     const out = [];
     for (const [rel, m] of this.meta) out.push({ rel, mtimeMs: m.mtimeMs, size: m.size, title: m.title || '', tags: m.tags || [] });
+    return out.sort((a, b) => C.naturalCompare(a.rel, b.rel));
+  }
+
+  /** 要納入搜尋的檔案（Markdown 與 log/純文字檔，排除圖片、PDF 與其他） */
+  searchList() {
+    const out = [];
+    for (const [rel, f] of this.files) {
+      if (f.kind !== 'md' && f.kind !== 'text') continue;
+      const m = f.kind === 'md' ? this.meta.get(rel) : null;
+      out.push({
+        rel,
+        kind: f.kind,
+        mtimeMs: f.mtimeMs,
+        size: f.size,
+        title: (m && m.title) || '',
+        tags: (m && m.tags) || [],
+      });
+    }
     return out.sort((a, b) => C.naturalCompare(a.rel, b.rel));
   }
 
@@ -219,10 +237,12 @@ class Book {
           if (this.disposed) return;
           const changed = [];
           const removed = [];
+          let textChanged = false;
           for (const rel of this.files.keys()) if (!files.has(rel)) removed.push(rel);
           for (const [rel, f] of files) {
             const old = this.files.get(rel);
             if (f.kind === 'md' && (!old || old.mtimeMs !== f.mtimeMs || old.size !== f.size || !this.meta.has(rel))) changed.push(rel);
+            else if (f.kind === 'text' && (!old || old.mtimeMs !== f.mtimeMs || old.size !== f.size)) textChanged = true;
           }
           const filesChanged = removed.length > 0 || files.size !== this.files.size || changed.length > 0;
           this.files = files;
@@ -232,6 +252,7 @@ class Book {
           if (this.disposed) return;
           const summaryChanged = this.rebuildSummary();
           if (changed.length || removed.length) this.mdChanged();
+          else if (textChanged) this.search.touch();
           if (filesChanged || summaryChanged) {
             this.scheduleSave();
             this.env.emit('book:changed', { bookId: this.id, full: true, files: [...changed, ...removed], snapshot: this.snapshot() });
@@ -356,6 +377,7 @@ class Book {
     }
     if (needFull) { await this.refresh(); return; }
     if (changedFiles.some((rel) => C.fileKind(rel) === 'md' || !this.files.has(rel))) this.mdChanged();
+    else if (changedFiles.some((rel) => C.fileKind(rel) === 'text')) this.search.touch();
     const summaryChanged = changedFiles.length ? this.rebuildSummary() : false;
     if (changedFiles.length) this.scheduleSave();
     if (changedFiles.length || dirs.size) {

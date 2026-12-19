@@ -329,6 +329,11 @@ body.full #navBar { padding-right: 120px; }
 .sq-row input { flex: 1; min-width: 0; height: 26px; font-size: 12px; }
 .sq-row .ib.tog { min-width: 24px; min-height: 24px; padding: 0 4px; font-size: 11px; font-family: var(--mono); }
 .sq-row .ib.tog.on { background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--fg-strong); border-color: var(--accent); }
+#sqScope { display: flex; flex-direction: column; gap: 4px; }
+#sqScope[hidden] { display: none; }
+#sqScope .seg { flex: none; margin-left: 0; }
+#sqScope .seg button { min-height: 22px; padding: 0 6px; font-size: 11px; }
+.sq-target-row { gap: 6px; font-size: 11px; }
 #sqRep { display: flex; flex-direction: column; gap: 4px; }
 #sqRep[hidden] { display: none; }
 #sqInfo { min-height: 14px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

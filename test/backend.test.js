@@ -95,3 +95,22 @@ test('Book：走訪、排除、暫存、只重新解析變動的檔案、手寫�
   b2.unwatch();
   await b2.dispose();
 });
+
+test('Book.searchList：包含 md 與 log/txt，排除圖片與 PDF', async () => {
+  const root = tmp();
+  const data = tmp();
+  fs.writeFileSync(path.join(root, 'a.md'), '# A\n');
+  fs.writeFileSync(path.join(root, 'app.log'), 'hello log\n');
+  fs.writeFileSync(path.join(root, 'notes.txt'), 'hello txt\n');
+  fs.writeFileSync(path.join(root, 'pic.png'), 'png');
+  fs.writeFileSync(path.join(root, 'doc.pdf'), 'pdf');
+  const b = makeBook(root, data);
+  await b.open();
+  b.unwatch();
+  assert.deepEqual(b.searchList().map((x) => [x.rel, x.kind]), [
+    ['a.md', 'md'],
+    ['app.log', 'text'],
+    ['notes.txt', 'text'],
+  ]);
+  await b.dispose();
+});

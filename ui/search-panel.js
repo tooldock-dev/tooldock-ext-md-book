@@ -36,7 +36,7 @@ function markSnippet(s) {
   return out + esc(t.slice(at));
 }
 
-const docTitle = (rel, titles) => (titles && titles[rel]) || (st.book && st.book.titles && st.book.titles[rel]) || C.titleFromName(C.baseName(rel));
+const docTitle = (rel, titles) => (titles && titles[rel]) || (st.book && st.book.titles && st.book.titles[rel]) || (C.fileKind(rel) === 'md' ? C.titleFromName(C.baseName(rel)) : C.baseName(rel));
 
 /** 開啟文件並捲到指定行；term：在閱讀模式中標示的文字 */
 async function openAtLine(rel, line, { term = '', pane } = {}) {
@@ -52,11 +52,89 @@ async function openAtLine(rel, line, { term = '', pane } = {}) {
 /* ───────────── 搜尋分頁 ───────────── */
 
 function sqOpts() {
+  const activeTarget = $('#sqTarget .on');
   return {
     caseSensitive: $('#sqCase').classList.contains('on'),
     word: $('#sqWord').classList.contains('on'),
     regex: $('#sqRegex').classList.contains('on'),
+    target: activeTarget ? activeTarget.dataset.target : 'all',
+    include: $('#sqInc') ? $('#sqInc').value.trim() : '',
+    exclude: $('#sqExc') ? $('#sqExc').value.trim() : '',
   };
+}
+
+function setTarget(target) {
+  const val = target === 'files' || target === 'content' ? target : 'all';
+  for (const b of $$('#sqTarget button')) b.classList.toggle('on', b.dataset.target === val);
+  syncScopeUi();
+}
+
+// 偵測單一資料夾範圍的層級：'one'（/dir/* 或 /*）、'deep'（/dir/** 或 /dir/ 或 /**）、null（複合 glob 或空）
+function detectDepth(val) {
+  const s = String(val || '').trim().replace(/\\/g, '/');
+  if (!s || /[,\n!]/.test(s)) return null;
+  if (s === '/*') return 'one';
+  if (s === '/**' || s === '/') return 'deep';
+  const clean = s.replace(/^\.?\/+/, '');
+  if (/^[^*?{\[]+\/\*$/.test(clean)) return 'one';
+  if (/^[^*?{\[]+\/\*\*$/.test(clean) || /^[^*?{\[]+\/?$/.test(clean)) return 'deep';
+  return null;
+}
+
+function syncScopeUi() {
+  const scopeBox = $('#sqScope');
+  if (!scopeBox) return;
+  const o = sqOpts();
+  const hasFilter = !!(o.include || o.exclude || o.target !== 'all');
+  $('#sqScopeToggle').classList.toggle('on', !scopeBox.hidden || hasFilter);
+  const clearBtn = $('#sqScopeClear');
+  if (clearBtn) clearBtn.hidden = !hasFilter;
+  const depth = detectDepth(o.include);
+  for (const b of $$('#sqDepth button')) b.classList.toggle('on', b.dataset.depth === depth);
+}
+
+function toggleScope(on) {
+  const box = $('#sqScope');
+  const show = on != null ? on : box.hidden;
+  box.hidden = !show;
+  syncScopeUi();
+  if (show && on === undefined) $('#sqInc').focus();
+}
+
+function applyDepth(depth) {
+  const input = $('#sqInc');
+  const raw = input.value.trim().replace(/\\/g, '/');
+  const suffix = depth === 'one' ? '*' : '**';
+  if (!raw || raw === '/' || raw === '/*' || raw === '/**') {
+    input.value = `/${suffix}`;
+  } else if (!/[,\n!]/.test(raw)) {
+    const base = raw.replace(/^\.?\/+/, '').replace(/\/(?:\*\*|\*)?$/, '').replace(/\/+$/, '');
+    if (base && !/[*?{\[]/.test(base)) input.value = `/${base}/${suffix}`;
+  }
+  syncScopeUi();
+  if (sq.preview) previewReplace();
+  else runSearch();
+}
+
+function refreshDirHints() {
+  const dl = $('#sqDirs');
+  if (!dl) return;
+  const dirs = st.dirSet ? [...st.dirSet].sort(C.naturalCompare).slice(0, 300) : [];
+  dl.innerHTML = dirs.flatMap((d) => [`<option value="/${esc(d)}/**">`, `<option value="/${esc(d)}/*">`]).join('');
+}
+
+/** 檔案樹右鍵「在此資料夾搜尋…」 */
+function openFolderSearch(dir, { depth = 'deep' } = {}) {
+  if (!st.bookId) return;
+  setSide('search');
+  toggleScope(true);
+  const suffix = depth === 'one' ? '*' : '**';
+  $('#sqInc').value = dir ? `/${dir}/${suffix}` : `/${suffix}`;
+  syncScopeUi();
+  const input = $('#sqInput');
+  input.focus();
+  input.select();
+  runSearch();
 }
 
 /** ⇧⌘F：切到搜尋分頁，帶入選取的文字 */
@@ -77,25 +155,23 @@ function renderHelp() {
     <table>
       <tr><td><code>安裝 proxy</code></td><td>兩個詞都要出現在同一節</td></tr>
       <tr><td><code>"安裝步驟"</code></td><td>片語</td></tr>
-      <tr><td><code>-草稿</code></td><td>排除</td></tr>
-      <tr><td><code>path:guide/</code></td><td>限定資料夾</td></tr>
+      <tr><td><code>-草稿</code></td><td>排除關鍵字</td></tr>
+      <tr><td><code>/md/*</code></td><td>資料夾單層檔案</td></tr>
+      <tr><td><code>/md/*/*</code></td><td>剛好兩層子資料夾</td></tr>
+      <tr><td><code>/md/**/xx.md</code></td><td>多層遞迴找檔（可搭配關鍵字）</td></tr>
+      <tr><td><code>path:guide/</code></td><td>限定資料夾（<code>-path:draft/</code> 排除）</td></tr>
       <tr><td><code>tag:api</code></td><td>限定 front matter 標籤</td></tr>
       <tr><td><code>/regex/</code></td><td>規則運算式（或按 <b>.*</b>）</td></tr>
     </table>
-    <div class="faint">中文可以直接搜尋；英文從字首比對（conf 找得到 config）。⌥ 點結果在右側分割畫面開啟。</div>
+    <div class="faint">搜尋範圍包含 Markdown、log 與純文字檔（排除圖片與 PDF）。中文可直接搜尋；英文從字首比對（conf 找得到 config）。⌥ 點結果在右側分割畫面開啟。</div>
     <div class="sq-actions"><button class="ghost sm" data-sq="checkLinks">🔗 檢查整本書的連結</button></div>
   </div>`;
   updateSqInfo();
 }
 
-function queryToSend(q, o) {
-  if (o.regex && !/^\/.+\/[imsu]*$/.test(q)) return `/${q}/`;
-  return q;
-}
-
 /** 第一個要標示的詞（片語或一般詞；規則運算式不標示） */
-function highlightTerm(q) {
-  const pq = SC.parseQuery(q);
+function highlightTerm(q, o) {
+  const pq = SC.parseQuery(q, { regex: !!(o && o.regex) });
   if (pq.regex || pq.error) return '';
   const t = pq.terms.find((x) => !x.neg);
   return t ? t.text : '';
@@ -111,17 +187,26 @@ async function runSearch(more = false) {
     sq.preview = null;
     sq.seq++;
     sq.query = input.value;
+    sq.lastOpts = o;
     sq.next = null;
     sq.count = 0;
     $('#sqApply').disabled = true;
-    if (!q) { renderHelp(); return; }
+    if (!q && !o.include && !o.exclude) { sq.last = null; renderHelp(); return; }
   }
   const seq = sq.seq;
   sq.loading = true;
   updateSqInfo();
   let r;
   try {
-    r = await td.invoke('search.query', st.bookId, queryToSend(q, o), { caseSensitive: o.caseSensitive, word: o.word, cursor: more ? sq.next : 0 });
+    r = await td.invoke('search.query', st.bookId, q, {
+      caseSensitive: o.caseSensitive,
+      word: o.word,
+      regex: o.regex,
+      target: o.target,
+      include: o.include,
+      exclude: o.exclude,
+      cursor: more ? sq.next : 0,
+    });
   } catch (err) {
     if (seq === sq.seq) { sq.loading = false; $('#sqResults').innerHTML = `<div class="sq-empty err">${esc(err.message || String(err))}</div>`; updateSqInfo(); }
     return;
@@ -132,49 +217,71 @@ async function runSearch(more = false) {
   sq.next = r.next;
   sq.last = r;
   const box = $('#sqResults');
+  const filesOnly = !!r.filesOnly || o.target === 'files';
   if (!more) {
     box.innerHTML = '';
     box.scrollTop = 0;
-    if (r.docs && r.docs.length) {
+    if (o.target !== 'content' && ((r.docs && r.docs.length) || filesOnly)) {
+      const docs = r.docs || [];
+      const total = r.docsTotal != null ? r.docsTotal : docs.length;
       const g = document.createElement('div');
       g.className = 'sr-group';
-      g.innerHTML = `<div class="sr-ghead">文件 <span class="faint">${r.docs.length}${r.docs.length >= 30 ? '+' : ''}</span></div>`
-        + r.docs.map((d) => `<div class="sr-doc" data-rel="${esc(d.rel)}" title="${esc(d.rel)}"><span class="t">${esc(docTitle(d.rel, r.titles))}</span><span class="p faint">${esc(d.rel)}</span></div>`).join('');
+      const countText = docs.length ? `${docs.length}${total > docs.length ? ` / ${total}` : ''}` : '0';
+      g.innerHTML = `<div class="sr-ghead">文件 <span class="faint">${countText}</span></div>`
+        + (docs.length
+          ? docs.map((d) => {
+            const ic = (d.kind || C.fileKind(d.rel)) === 'text' ? '📃 ' : '';
+            return `<div class="sr-doc" data-rel="${esc(d.rel)}" title="${esc(d.rel)}"><span class="t">${ic}${esc(docTitle(d.rel, r.titles))}</span><span class="p faint">${esc(d.rel)}</span></div>`;
+          }).join('')
+          : '<div class="sq-empty faint">沒有符合的檔案</div>');
       box.append(g);
     }
-    const g = document.createElement('div');
-    g.className = 'sr-group sr-content';
-    g.innerHTML = '<div class="sr-ghead">內容 <span class="faint sr-count"></span></div>';
-    box.append(g);
+    if (!filesOnly) {
+      const g = document.createElement('div');
+      g.className = 'sr-group sr-content';
+      g.innerHTML = '<div class="sr-ghead">內容 <span class="faint sr-count"></span></div>';
+      box.append(g);
+    }
   }
-  const group = $('.sr-content', box);
-  const html = r.items.map((it) => {
-    const title = docTitle(it.rel, r.titles);
-    const sec = it.path && it.path !== title ? ` › ${esc(it.path)}` : '';
-    const snips = it.snippets.map((s) => `<div class="sr-snip" data-line="${s.line}"><span class="ln">${s.line}</span><span class="tx">${markSnippet(s)}</span></div>`).join('');
-    return `<div class="sr-item" data-rel="${esc(it.rel)}" data-line="${it.line}"><div class="sr-head" title="${esc(it.rel)}"><span class="t">${esc(title)}</span><span class="p faint">${sec}</span></div>${snips}</div>`;
-  }).join('');
-  group.insertAdjacentHTML('beforeend', html);
-  sq.count += r.items.length;
-  if (!sq.count && sq.next == null) group.insertAdjacentHTML('beforeend', '<div class="sq-empty faint">沒有符合的內容</div>');
+  if (!filesOnly) {
+    const group = $('.sr-content', box);
+    if (group) {
+      const html = r.items.map((it) => {
+        const title = docTitle(it.rel, r.titles);
+        const sec = it.path && it.path !== title ? ` › ${esc(it.path)}` : '';
+        const snips = it.snippets.map((s) => `<div class="sr-snip" data-line="${s.line}"><span class="ln">${s.line}</span><span class="tx">${markSnippet(s)}</span></div>`).join('');
+        return `<div class="sr-item" data-rel="${esc(it.rel)}" data-line="${it.line}"><div class="sr-head" title="${esc(it.rel)}"><span class="t">${esc(title)}</span><span class="p faint">${sec}</span></div>${snips}</div>`;
+      }).join('');
+      group.insertAdjacentHTML('beforeend', html);
+      sq.count += r.items.length;
+      if (!sq.count && sq.next == null) group.insertAdjacentHTML('beforeend', '<div class="sq-empty faint">沒有符合的內容</div>');
+    }
+  }
   updateSqInfo();
   // 這一批因為時間預算提早回傳、畫面還沒填滿時繼續
-  if (sq.next != null && sq.count < PAGE_LIMIT && box.scrollHeight <= box.clientHeight + 200) runSearch(true);
+  if (!filesOnly && sq.next != null && sq.count < PAGE_LIMIT && box.scrollHeight <= box.clientHeight + 200) runSearch(true);
 }
 
 function updateSqInfo() {
   const info = $('#sqInfo');
   if (!info) return;
   const ix = sq.index;
+  const o = sq.lastOpts || sqOpts();
+  const hasQuery = !!(sq.query.trim() || o.include || o.exclude);
   const parts = [];
   if (sq.mode === 'search' && sq.preview) {
     const p = sq.preview;
     const n = p.files.reduce((a, f) => a + f.matches.filter((m) => m.on).length, 0);
     parts.push(`${p.total.toLocaleString()} 處、${p.files.length} 個檔案${p.truncated ? '（只列出前 5,000 處）' : ''} · 已勾選 ${n.toLocaleString()} 處`);
-  } else if (sq.mode === 'search' && sq.query.trim()) {
+  } else if (sq.mode === 'search' && hasQuery) {
     const r = sq.last;
-    if (sq.loading && !sq.count) parts.push('搜尋中…');
-    else if (r) {
+    if (sq.loading && !sq.count && !(r && r.filesOnly)) parts.push('搜尋中…');
+    else if (r && r.filesOnly) {
+      const total = r.docsTotal != null ? r.docsTotal : (r.docs ? r.docs.length : 0);
+      parts.push(`${total.toLocaleString()} 個檔案`);
+      if (r.regex) parts.push('規則運算式');
+      parts.push(`${r.ms} ms`);
+    } else if (r) {
       parts.push(`${sq.count.toLocaleString()}${sq.next != null ? '+' : ''} 個段落${r.total ? `（候選 ${r.total.toLocaleString()}）` : ''}`);
       if (r.regex) parts.push('規則運算式：逐檔比對');
       else if (r.ready === false) parts.push('索引建立中，先逐檔比對');
@@ -197,7 +304,7 @@ function onIndexProgress(p) {
   }
   updateSqInfo();
   // 索引建立完成：重新搜尋（逐檔比對的結果換成排序後的結果）
-  if (p.ready && sq.last && sq.last.ready === false && sq.mode === 'search' && !sq.preview && sq.query.trim()) runSearch();
+  if (p.ready && sq.last && sq.last.ready === false && sq.mode === 'search' && !sq.preview && (sq.query.trim() || sqOpts().include || sqOpts().exclude)) runSearch();
 }
 
 /* ───────────── 取代 ───────────── */
@@ -207,7 +314,7 @@ function toggleReplace(on) {
   const show = on != null ? on : box.hidden;
   box.hidden = !show;
   $('#sqRepToggle').classList.toggle('on', show);
-  if (show) { $('#sqRepInput').focus(); refreshUndo(); } else if (sq.preview) runSearch();
+  if (show) { toggleScope(true); $('#sqRepInput').focus(); refreshUndo(); } else if (sq.preview) runSearch();
 }
 
 async function refreshUndo() {
@@ -418,10 +525,34 @@ function bindSearchPanel() {
   for (const id of ['sqCase', 'sqWord', 'sqRegex']) {
     $(`#${id}`).addEventListener('click', (e) => { e.currentTarget.classList.toggle('on'); if (sq.preview) previewReplace(); else runSearch(); });
   }
+  $('#sqScopeToggle').addEventListener('click', () => toggleScope());
+  $('#sqDepth').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-depth]');
+    if (b) applyDepth(b.dataset.depth);
+  });
+  $('#sqTarget').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-target]');
+    if (!b) return;
+    setTarget(b.dataset.target);
+    if (!sq.preview) runSearch();
+  });
+  $('#sqScopeClear').addEventListener('click', () => {
+    $('#sqInc').value = '';
+    $('#sqExc').value = '';
+    setTarget('all');
+    if (sq.preview) previewReplace();
+    else runSearch();
+  });
   $('#sqRepToggle').addEventListener('click', () => toggleReplace());
   $('#sqPreview').addEventListener('click', () => previewReplace());
   $('#sqRepInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); previewReplace(); } });
-  for (const id of ['sqInc', 'sqExc']) $(`#${id}`).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); previewReplace(); } });
+  for (const id of ['sqInc', 'sqExc']) {
+    const el = $(`#${id}`);
+    el.addEventListener('input', () => { syncScopeUi(); if (!sq.preview) soon(); });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); soon.cancel(); if (sq.preview || (!$('#sqRep').hidden && (e.metaKey || e.ctrlKey))) previewReplace(); else runSearch(); }
+    });
+  }
   $('#sqApply').addEventListener('click', () => applyReplace().catch(fail));
   $('#sqUndo').addEventListener('click', () => undoReplace().catch(fail));
   const box = $('#sqResults');
@@ -441,7 +572,7 @@ function bindSearchPanel() {
     if (!item) return;
     const snip = e.target.closest('.sr-snip');
     const line = Number((snip || item).dataset.line) || 1;
-    const term = sq.mode === 'search' ? highlightTerm(sq.query) : '';
+    const term = sq.mode === 'search' ? highlightTerm(sq.query, sq.lastOpts || sqOpts()) : '';
     for (const x of $$('.sr-snip.cur, .sr-item.cur', box)) x.classList.remove('cur');
     (snip || item).classList.add('cur');
     openAtLine(item.dataset.rel, line, { term, pane }).catch(fail);
@@ -473,6 +604,11 @@ function resetSearchPanel() {
   sq.index = { done: 0, total: 0, ready: false };
   const el = $('#stIndex');
   if (el) el.textContent = '';
+  if ($('#sqInc')) $('#sqInc').value = '';
+  if ($('#sqExc')) $('#sqExc').value = '';
+  if ($('#sqScope')) $('#sqScope').hidden = true;
+  if ($('#sqTarget')) setTarget('all');
+  refreshDirHints();
   if ($('#sqInput')) { $('#sqInput').value = ''; renderHelp(); }
   if (st.bookId) {
     td.invoke('search.status', st.bookId).then((p) => onIndexProgress({ bookId: st.bookId, ...p })).catch(() => {});
@@ -480,5 +616,5 @@ function resetSearchPanel() {
   }
 }
 
-window.MdSearch = { bindSearchPanel, resetSearchPanel, openBookSearch, checkLinks, loadBacklinks };
+window.MdSearch = { bindSearchPanel, resetSearchPanel, openBookSearch, openFolderSearch, refreshDirHints, checkLinks, loadBacklinks };
 void titleOf; void flash; void renderTabs;

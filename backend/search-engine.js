@@ -264,14 +264,15 @@ class SearchEngine {
   /* ───────────── 建立與更新 ───────────── */
 
   /**
-   * 和目前的檔案清單比對，只重新建立有變動的檔案。
-   * @param {{ rel: string, mtimeMs: number, size: number, title?: string, tags?: string[] }[]} list
+   * 和目前的檔案清單比對，只重新建立有變動的檔案（僅 Markdown 與純文字／log 檔，排除圖片、PDF 與其他）。
+   * @param {{ rel: string, kind?: string, mtimeMs: number, size: number, title?: string, tags?: string[] }[]} list
    */
   async sync(list) {
-    this.list = list;
-    const want = new Map(list.map((x) => [x.rel, x]));
+    const clean = list.filter(isSearchableKind);
+    this.list = clean;
+    const want = new Map(clean.map((x) => [x.rel, x]));
     for (const rel of [...this.files.keys()]) if (!want.has(rel)) this.removeFile(rel);
-    const todo = list.filter((x) => { const f = this.files.get(x.rel); return !f || f.m !== x.mtimeMs || f.z !== x.size; });
+    const todo = clean.filter((x) => { const f = this.files.get(x.rel); return !f || f.m !== x.mtimeMs || f.z !== x.size; });
     const total = todo.length;
     let done = 0;
     let last = Date.now();
@@ -314,7 +315,7 @@ class SearchEngine {
     this.files.set(x.rel, entry);
     this.textCache.delete(x.rel);
     if (text == null) return;
-    const { sections } = S.splitSections(text);
+    const { sections } = S.splitFileSections(x.rel, text);
     const nlines = S.norm(text).split('\n'); // NFKC、小寫不會改變行數
     const cnt = this.cnt;
     const touched = [];
@@ -417,37 +418,58 @@ class SearchEngine {
 
   /**
    * 搜尋。cursor：上一批回傳的 next（同一個查詢繼續往下）。
-   * @param {string} q @param {{ caseSensitive?: boolean, word?: boolean, cursor?: number }} o
+   * @param {string} q @param {{ caseSensitive?: boolean, word?: boolean, regex?: boolean, target?: 'all' | 'files' | 'content', include?: string, exclude?: string, cursor?: number }} o
    */
   async query(q, o = {}) {
     const t0 = Date.now();
-    const pq = S.parseQuery(q);
-    if (pq.error) return { error: pq.error, docs: [], items: [], next: null };
+    const pq = S.parseQuery(q, { regex: !!o.regex });
+    if (pq.error) return { error: pq.error, docs: [], docsTotal: 0, items: [], next: null };
+    const target = o.target === 'files' || o.target === 'content' ? o.target : 'all';
     const pos = pq.terms.filter((x) => !x.neg);
     const neg = pq.terms.filter((x) => x.neg);
+    const qPath = S.compilePathFilter({ include: pq.paths, exclude: pq.excludePaths });
+    const oPath = S.compilePathFilter({ include: o.include, exclude: o.exclude });
+    const lm = this.listMap();
     const okCache = new Map();
     const fileOk = (rel) => {
       let v = okCache.get(rel);
       if (v !== undefined) return v;
-      v = true;
-      if (pq.paths.length && !pq.paths.some((p) => rel.startsWith(p) || rel.toLowerCase().startsWith(p.toLowerCase()))) v = false;
+      const f = lm.get(rel);
+      v = isSearchableKind(f || { rel }) && qPath.test(rel) && oPath.test(rel);
       if (v && pq.tags.length) {
-        const f = this.listMap().get(rel);
         const tags = ((f && f.tags) || []).map((x) => String(x).toLowerCase());
         if (!pq.tags.every((t) => tags.includes(t))) v = false;
       }
       okCache.set(rel, v);
       return v;
     };
-    if (pq.regex) return this.scanRegex(pq, o, fileOk, t0);
+    if (pq.regex) {
+      if (target === 'files') {
+        const re = new RegExp(pq.regex.source, `${pq.regex.flags.replace(/g/g, '')}${o.caseSensitive || pq.regex.flags.includes('i') ? '' : 'i'}`);
+        const matched = this.list
+          .filter((x) => fileOk(x.rel) && (re.test(x.rel) || !!(x.title && re.test(x.title))))
+          .map((x) => ({ rel: x.rel, title: x.title || '', kind: kindOf(x) }));
+        return { docs: matched.slice(0, 200), docsTotal: matched.length, items: [], next: null, total: 0, ms: Date.now() - t0, ready: this.ready, regex: true, filesOnly: true };
+      }
+      return this.scanRegex(pq, o, fileOk, t0);
+    }
+
+    const hasFilter = qPath.active || oPath.active || pq.tags.length > 0;
+    const filesOnly = target === 'files' || (target === 'all' && !pos.length && (neg.length > 0 || hasFilter));
 
     // 文件（檔名、資料夾、標題、標籤）
-    const docs = o.cursor ? [] : this.matchDocs(pos, neg, fileOk);
+    const docRes = target === 'content' || o.cursor
+      ? { docs: [], total: 0 }
+      : this.matchDocs(pos, neg, fileOk, { limit: target === 'files' || !pos.length ? 200 : 30, hasFilter });
+    const docs = docRes.docs;
+    const docsTotal = docRes.total;
 
-    if (!pos.length) return { docs, items: [], next: null, total: 0, ms: Date.now() - t0, ready: this.ready };
-    if (!this.ready) return this.scanLiteral(pq, o, fileOk, docs, t0);
+    if (filesOnly || !pos.length) {
+      return { docs, docsTotal, items: [], next: null, total: 0, ms: Date.now() - t0, ready: this.ready, filesOnly };
+    }
+    if (!this.ready) return this.scanLiteral(pq, o, fileOk, docs, docsTotal, t0);
 
-    const key = JSON.stringify([q, !!o.caseSensitive, !!o.word]);
+    const key = JSON.stringify([q, !!o.caseSensitive, !!o.word, String(o.include || ''), String(o.exclude || ''), target]);
     let ranked;
     if (this.lastQuery && this.lastQuery.key === key) ranked = this.lastQuery.ranked;
     else {
@@ -464,7 +486,7 @@ class SearchEngine {
       const hit = await this.verify(sec, m, o);
       if (hit) items.push(hit);
     }
-    return { docs, items, next: i < ranked.length ? i : null, total: ranked.length, ms: Date.now() - t0, ready: true };
+    return { docs, docsTotal, items, next: i < ranked.length ? i : null, total: ranked.length, ms: Date.now() - t0, ready: true, filesOnly: false };
   }
 
   matchers(pos, neg, o) {
@@ -575,9 +597,11 @@ class SearchEngine {
   }
 
   /** 檔名、資料夾、標題、標籤符合所有詞的文件 */
-  matchDocs(pos, neg, fileOk) {
+  matchDocs(pos, neg, fileOk, { limit = 30, hasFilter = false } = {}) {
     if (!pos.length && !neg.length) {
-      return this.list.filter((x) => fileOk(x.rel)).slice(0, 50).map((x) => ({ rel: x.rel, title: x.title || '' }));
+      if (!hasFilter) return { docs: [], total: 0 };
+      const all = this.list.filter((x) => fileOk(x.rel));
+      return { docs: all.slice(0, limit).map((x) => ({ rel: x.rel, title: x.title || '', kind: kindOf(x) })), total: all.length };
     }
     const out = [];
     const ms = pos.map((x) => S.termMatcher(x.text));
@@ -589,15 +613,15 @@ class SearchEngine {
       if (ns.some((re) => { re.lastIndex = 0; return re.test(hay); })) continue;
       const name = `${C.baseName(x.rel)} ${x.title || ''}`.normalize('NFKC');
       const nameHit = ms.every((re) => { re.lastIndex = 0; return re.test(name); });
-      out.push({ rel: x.rel, title: x.title || '', score: (nameHit ? 10 : 0) - x.rel.length / 1000 });
-      if (out.length >= 500) break;
+      out.push({ rel: x.rel, title: x.title || '', kind: kindOf(x), score: (nameHit ? 10 : 0) - x.rel.length / 1000 });
+      if (out.length >= 2000) break;
     }
     out.sort((a, b) => b.score - a.score);
-    return out.slice(0, 30).map(({ rel, title }) => ({ rel, title }));
+    return { docs: out.slice(0, limit).map(({ rel, title, kind }) => ({ rel, title, kind })), total: out.length };
   }
 
   /** 索引建立完成前：逐檔讀取比對（不排序，依檔案順序） */
-  async scanLiteral(pq, o, fileOk, docs, t0) {
+  async scanLiteral(pq, o, fileOk, docs, docsTotal, t0) {
     const m = this.matchers(pq.terms.filter((x) => !x.neg), pq.terms.filter((x) => x.neg), o);
     const items = [];
     let i = o.cursor || 0;
@@ -606,12 +630,12 @@ class SearchEngine {
       const x = this.list[i];
       if (!fileOk(x.rel) || x.size > MAX_INDEX_BYTES) continue;
       const doc = await this.readCached(x.rel);
-      for (const sec of S.splitSections(doc.text).sections) {
+      for (const sec of S.splitFileSections(x.rel, doc.text).sections) {
         const hit = await this.verify({ f: x.rel, a: sec.slug, p: sec.path.join(' › '), l: sec.line, e: sec.end, n: 1 }, m, o);
         if (hit) items.push(hit);
       }
     }
-    return { docs, items, next: i < this.list.length ? i : null, total: null, ms: Date.now() - t0, ready: false };
+    return { docs, docsTotal, items, next: i < this.list.length ? i : null, total: null, ms: Date.now() - t0, ready: false, filesOnly: false };
   }
 
   /** 規則運算式：逐檔比對（不使用索引） */
@@ -629,7 +653,7 @@ class SearchEngine {
       re.lastIndex = 0;
       if (!re.test(doc.text)) continue;
       const lines = doc.lines;
-      for (const sec of S.splitSections(doc.text).sections) {
+      for (const sec of S.splitFileSections(x.rel, doc.text).sections) {
         const snippets = [];
         for (let k = sec.line - 1; k < sec.end - 1 && k < lines.length && snippets.length < 3; k++) {
           re.lastIndex = 0;
@@ -638,7 +662,7 @@ class SearchEngine {
         if (snippets.length) items.push({ rel: x.rel, slug: sec.slug, path: sec.path.join(' › '), line: sec.line, snippets });
       }
     }
-    return { docs: [], items, next: i < this.list.length ? i : null, total: null, scanned, ms: Date.now() - t0, ready: this.ready, regex: true };
+    return { docs: [], docsTotal: 0, items, next: i < this.list.length ? i : null, total: null, scanned, ms: Date.now() - t0, ready: this.ready, regex: true, filesOnly: false };
   }
 
   /* ───────────── 整本書取代 ───────────── */
@@ -652,9 +676,7 @@ class SearchEngine {
     if (!o.find) return { files: [], total: 0 };
     let re;
     try { re = S.makeMatcher(o.find, o); } catch (err) { return { error: `規則運算式錯誤：${err.message}`, files: [], total: 0 }; }
-    const inc = splitPaths(o.include);
-    const exc = splitPaths(o.exclude);
-    const pathOk = (rel) => (!inc.length || inc.some((p) => rel.startsWith(p))) && !exc.some((p) => rel.startsWith(p));
+    const pf = S.compilePathFilter({ include: o.include, exclude: o.exclude });
     // 一般文字：用索引縮小要讀的檔案
     let cands = this.list.map((x) => x.rel);
     if (!o.regex && this.ready) {
@@ -676,7 +698,7 @@ class SearchEngine {
     const out = [];
     let total = 0;
     for (const rel of cands) {
-      if (!pathOk(rel)) continue;
+      if (!pf.test(rel)) continue;
       let doc;
       try { doc = await files.readText(this.abs(rel)); } catch { continue; }
       if (doc.tooLarge || doc.binary) continue;
@@ -794,6 +816,7 @@ class SearchEngine {
 }
 
 const sha1 = (buf) => crypto.createHash('sha1').update(buf).digest('hex');
-const splitPaths = (s) => String(s || '').split(/[,\n]/).map((x) => x.trim().replace(/^\.?\/+/, '')).filter(Boolean);
+const kindOf = (x) => (x && x.kind) || C.fileKind(x.rel);
+const isSearchableKind = (x) => { const k = kindOf(x); return k === 'md' || k === 'text'; };
 
 module.exports = { SearchEngine, INDEX_VERSION };
