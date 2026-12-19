@@ -74,17 +74,142 @@
     return out;
   }
 
-  /* ───────────── 查詢語法 ───────────── */
+  /* ───────────── 路徑 glob 比對 ───────────── */
+
+  const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  /** glob 樣式 → 正規表示式原始字串（不含 ^/$ 錨點；* 不跨資料夾，** 可跨多層） */
+  function globToRegexSource(glob) {
+    const p = String(glob || '');
+    let s = '';
+    for (let i = 0; i < p.length; i++) {
+      const c = p[i];
+      if (c === '*') {
+        if (p[i + 1] === '*') {
+          const atStart = i === 0 || p[i - 1] === '/';
+          if (atStart && p[i + 2] === '/') { s += '(?:.*/)?'; i += 2; continue; }
+          if (atStart && i + 2 === p.length) { s += '.*'; i += 1; continue; }
+          s += '.*';
+          i += 1;
+          continue;
+        }
+        s += '[^/]*';
+      } else if (c === '?') {
+        s += '[^/]';
+      } else if (c === '{') {
+        let j = i + 1;
+        while (j < p.length) {
+          if (p[j] === '\\' && j + 1 < p.length) { j += 2; continue; }
+          if (p[j] === '}') break;
+          j++;
+        }
+        const inner = j < p.length ? p.slice(i + 1, j) : '';
+        if (j < p.length && inner.includes(',')) {
+          const parts = inner.split(',');
+          s += `(?:${parts.map(globToRegexSource).join('|')})`;
+          i = j;
+        } else {
+          s += '\\{';
+        }
+      } else if (c === '[') {
+        const j = p.indexOf(']', i + 2);
+        if (j < 0) { s += '\\['; continue; }
+        let cls = p.slice(i + 1, j);
+        if (cls[0] === '!') cls = `^${cls.slice(1)}`;
+        s += `[${cls.replace(/\\/g, '\\\\')}]`;
+        i = j;
+      } else if (c === '\\' && i + 1 < p.length) {
+        s += escRe(p[++i]);
+      } else {
+        s += escRe(c);
+      }
+    }
+    return s;
+  }
+
+  // 編譯單一路徑樣式 → (rel) => boolean（預設不分大小寫）。
+  // - /md/*：單層；/md/*/*：剛好兩層；/md/** 或 /md/：多層遞迴；/md/**/xx.md：多層含 0 層
+  // - 無 / 且無 glob：任何一層的同名資料夾或檔案（保留 / 邊界）
+  function compilePathPattern(raw, { caseSensitive = false } = {}) {
+    const s = String(raw || '').trim().replace(/\\/g, '/');
+    if (!s) return null;
+    const hadLeadingSlash = /^\.?\/+/.test(s);
+    const trailingSlash = /\/+$/.test(s);
+    let pat = s.replace(/^\.?\/+/, '').replace(/\/{2,}/g, '/');
+    if (!pat) return () => true;
+    const hasGlob = /[*?{\[]/.test(pat);
+    const anchored = hadLeadingSlash || pat.includes('/');
+    let src;
+    if (trailingSlash) {
+      pat = `${pat.replace(/\/+$/, '')}/**`;
+      src = `^${globToRegexSource(pat)}$`;
+    } else if (!hasGlob) {
+      src = anchored ? `^${escRe(pat)}(?:/.*)?$` : `(?:^|/)${escRe(pat)}(?:/.*)?$`;
+    } else {
+      src = anchored || pat.startsWith('**') ? `^${globToRegexSource(pat)}$` : `(?:^|/)${globToRegexSource(pat)}$`;
+    }
+    const re = new RegExp(src, caseSensitive ? '' : 'i');
+    return (rel) => re.test(String(rel || '').replace(/\\/g, '/'));
+  }
+
+  /** 逗號／換行分隔（或陣列）的路徑清單 */
+  function splitPathList(spec) {
+    if (Array.isArray(spec)) return spec.flatMap((x) => splitPathList(x));
+    return String(spec || '').split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
+  }
 
   /**
-   * 安裝 proxy  "安裝步驟"  -草稿  path:guide/  tag:api  /re(gex)?/i
-   * @returns {{ terms: { text: string, neg: boolean, phrase: boolean }[], paths: string[], tags: string[], regex: { source: string, flags: string } | null, error?: string }}
+   * 組合包含／排除路徑條件：
+   * - 包含之間為 OR，排除之間為 AND NOT
+   * - include 中以 `!` 開頭（長度 > 1）的項目會自動移到排除
    */
-  function parseQuery(q) {
+  function compilePathFilter({ include = [], exclude = [], caseSensitive = false } = {}) {
+    const incRaw = [];
+    const excRaw = [];
+    for (const p of splitPathList(include)) {
+      if (p.startsWith('!') && p.length > 1) excRaw.push(p.slice(1));
+      else incRaw.push(p);
+    }
+    for (const p of splitPathList(exclude)) {
+      excRaw.push(p.startsWith('!') && p.length > 1 ? p.slice(1) : p);
+    }
+    const inc = incRaw.map((p) => compilePathPattern(p, { caseSensitive })).filter(Boolean);
+    const exc = excRaw.map((p) => compilePathPattern(p, { caseSensitive })).filter(Boolean);
+    return {
+      active: inc.length > 0 || exc.length > 0,
+      hasInclude: inc.length > 0,
+      test: (rel) => (!inc.length || inc.some((fn) => fn(rel))) && !exc.some((fn) => fn(rel)),
+    };
+  }
+
+  /** 是否為路徑或 glob 樣式（快速開啟與查詢語法共用；排除 URL） */
+  function isPathGlob(s) {
+    const t = String(s || '').trim();
+    if (!t || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return false;
+    if (t.length > 1 && (t.startsWith('/') || t.startsWith('./'))) return true;
+    if (t.includes('/') && /[*?]/.test(t)) return true;
+    if (/^\*[^/]*\.[a-z0-9{,}]+$/i.test(t)) return true;
+    if (/^[^/]*\*\*[^/]*$/.test(t)) return true;
+    return false;
+  }
+
+  /* ───────────── 查詢語法 ───────────── */
+
+  // 查詢語法：安裝 proxy  "安裝步驟"  -草稿  path:guide/  -path:/draft/**  /md/*  /md/*/*  /md/**/xx.md  tag:api  /re(gex)?/i
+  /**
+   * @param {string} q @param {{ regex?: boolean }} [opts]
+   * @returns {{ terms: { text: string, neg: boolean, phrase: boolean }[], paths: string[], excludePaths: string[], tags: string[], regex: { source: string, flags: string } | null, error?: string }}
+   */
+  function parseQuery(q, opts = {}) {
     const src = String(q || '').trim();
-    const out = { terms: [], paths: [], tags: [], regex: null };
+    const out = { terms: [], paths: [], excludePaths: [], tags: [], regex: null };
+    if (opts && opts.regex) {
+      if (!src) return out;
+      try { new RegExp(src, ''); out.regex = { source: src, flags: '' }; } catch (err) { out.error = `規則運算式錯誤：${err.message}`; }
+      return out;
+    }
     const re = /^\/(.+)\/([imsu]*)$/.exec(src);
-    if (re) {
+    if (re && !/\*\*|\/\*|\*\//.test(re[1])) {
       try { new RegExp(re[1], re[2]); out.regex = { source: re[1], flags: re[2] }; } catch (err) { out.error = `規則運算式錯誤：${err.message}`; }
       return out;
     }
@@ -96,8 +221,17 @@
       const phrase = m[3] != null;
       const text = phrase ? m[3] : m[4];
       if (!text) continue;
-      if (key === 'path') { out.paths.push(text.replace(/^\.?\/+/, '')); continue; }
+      if (key === 'path') {
+        const p = text.replace(/^\.\//, '');
+        if (neg) out.excludePaths.push(p); else out.paths.push(p);
+        continue;
+      }
       if (key === 'tag') { out.tags.push(text.toLowerCase()); continue; }
+      if (!phrase && isPathGlob(text)) {
+        const p = text.replace(/^\.\//, '');
+        if (neg) out.excludePaths.push(p); else out.paths.push(p);
+        continue;
+      }
       out.terms.push({ text, neg, phrase });
     }
     return out;
@@ -105,7 +239,6 @@
 
   /* ───────────── 比對（尋找、取代、確認候選） ───────────── */
 
-  const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const WB_L = '(?<![\\p{L}\\p{N}_])';
   const WB_R = '(?![\\p{L}\\p{N}_])';
 
@@ -181,6 +314,20 @@
     }
     out.push({ ...prev, end: nLines + 1 });
     return { sections: out, meta };
+  }
+
+  /**
+   * 依檔案種類切區段：Markdown 依標題；其他純文字／log 檔每 200 行一段（避免 `#` 註解被當標題）。
+   */
+  function splitFileSections(rel, text, opts) {
+    if (C.fileKind(rel) === 'md') return splitSections(text, opts);
+    const nLines = String(text || '').split('\n').length;
+    const CHUNK = 200;
+    const sections = [];
+    for (let line = 1; line <= nLines; line += CHUNK) {
+      sections.push({ slug: '', title: '', path: [], line, end: Math.min(nLines + 1, line + CHUNK) });
+    }
+    return { sections, meta: null };
   }
 
   /* ───────────── 連結擷取 ───────────── */
@@ -282,7 +429,9 @@
   }
 
   return {
-    norm, eachToken, eachTokenNorm, tokenize, queryTokens, parseQuery, escRe, makeMatcher, expandReplace, findAll, termMatcher,
-    splitSections, extractLinks, findLinkHrefs, snippet,
+    norm, eachToken, eachTokenNorm, tokenize, queryTokens,
+    globToRegexSource, compilePathPattern, splitPathList, compilePathFilter, isPathGlob,
+    parseQuery, escRe, makeMatcher, expandReplace, findAll, termMatcher,
+    splitSections, splitFileSections, extractLinks, findLinkHrefs, snippet,
   };
 }));

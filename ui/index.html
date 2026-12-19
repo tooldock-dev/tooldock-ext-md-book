@@ -47,15 +47,36 @@
         <div id="searchPanel" class="panel" hidden>
           <div class="sq-box">
             <div class="sq-row">
-              <input id="sqInput" placeholder="搜尋整本書" spellcheck="false" autocomplete="off">
+              <input id="sqInput" placeholder="搜尋內容、檔名或 /md/**/xx.md" spellcheck="false" autocomplete="off">
               <button class="ib sm tog" id="sqCase" title="區分大小寫">Aa</button>
               <button class="ib sm tog" id="sqWord" title="整個字"><u>ab</u></button>
               <button class="ib sm tog" id="sqRegex" title="規則運算式">.*</button>
+              <button class="ib sm tog" id="sqScopeToggle" title="路徑範圍與篩選">📁</button>
               <button class="ib sm tog" id="sqRepToggle" title="取代">⇄</button>
+            </div>
+            <div id="sqScope" hidden>
+              <div class="sq-row">
+                <input id="sqInc" list="sqDirs" placeholder="路徑範圍（/md/*、/md/**/xx.md、/md/*/*）" spellcheck="false" autocomplete="off">
+                <div class="seg sq-depth" id="sqDepth">
+                  <button type="button" data-depth="one" title="僅資料夾單層（/*）">單層</button>
+                  <button type="button" data-depth="deep" title="包含所有子資料夾（/**）">多層</button>
+                </div>
+              </div>
+              <div class="sq-row"><input id="sqExc" placeholder="排除路徑（如 /draft/**、*.log）" spellcheck="false" autocomplete="off"></div>
+              <div class="sq-row sq-target-row">
+                <span class="faint">搜尋</span>
+                <div class="seg" id="sqTarget">
+                  <button type="button" data-target="all" class="on">全部</button>
+                  <button type="button" data-target="files">檔案</button>
+                  <button type="button" data-target="content">內容</button>
+                </div>
+                <span class="sp"></span>
+                <button type="button" class="ghost sm" id="sqScopeClear" hidden>清除</button>
+              </div>
+              <datalist id="sqDirs"></datalist>
             </div>
             <div id="sqRep" hidden>
               <div class="sq-row"><input id="sqRepInput" placeholder="取代為（規則運算式可用 $1）" spellcheck="false" autocomplete="off"></div>
-              <div class="sq-row"><input id="sqInc" placeholder="只在這些路徑（guide/, api/）" spellcheck="false"><input id="sqExc" placeholder="排除路徑" spellcheck="false"></div>
               <div class="sq-row"><button class="secondary sm" id="sqPreview" title="列出每一處（⌘Enter）">預覽</button><button class="sm" id="sqApply" disabled>取代勾選的</button><span class="sp"></span><button class="ghost sm" id="sqUndo" hidden>↶ 復原上一次</button></div>
             </div>
             <div id="sqInfo" class="faint"></div>

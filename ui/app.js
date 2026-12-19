@@ -849,7 +849,15 @@ class TextDoc {
 
   info() { return [`${this.lines.toLocaleString()} 行`, this.size != null ? fmtSize(this.size) : ''].filter(Boolean).join(' · '); }
   scrollState() { return { top: this.scroll.scrollTop }; }
-  restoreScroll(s) { if (s && s.top != null) requestAnimationFrame(() => { this.scroll.scrollTop = s.top; }); }
+  restoreScroll(s) {
+    if (!s) return;
+    if (s.top != null) requestAnimationFrame(() => { this.scroll.scrollTop = s.top; });
+    else if (s.line && this.lines) requestAnimationFrame(() => {
+      const pre = $('pre.text-src', this.el);
+      const lh = pre && this.lines ? pre.scrollHeight / this.lines : 19.4;
+      this.scroll.scrollTop = Math.max(0, (s.line - 3) * lh);
+    });
+  }
   show() { this.el.hidden = false; }
   hide() { this.el.hidden = true; }
   destroy() { this.el.remove(); }
@@ -1656,6 +1664,7 @@ function applySnapshot(snap) {
     while (d && !dirs.has(d)) { dirs.add(d); d = C.dirOf(d); }
   }
   st.dirSet = dirs;
+  if (window.MdSearch && window.MdSearch.refreshDirHints) window.MdSearch.refreshDirHints();
 }
 
 function renderBooks() {
@@ -1812,6 +1821,9 @@ function treeContext(n, e) {
     const d = activeDoc();
     if (d && d.rel !== n.rel) items.push(['複製連結（相對於目前文件）', () => copyLink(d.rel, n.rel)]);
     items.push(['複製路徑', () => copyText(n.rel).then(() => toast('已複製', 'success'))], '-');
+  }
+  if (n && n.dir) {
+    items.push(['在此資料夾搜尋…', () => window.MdSearch.openFolderSearch(n.rel)], '-');
   }
   items.push(['新增 Markdown 檔案…', () => newFile(dir)], ['新增資料夾…', () => newFolder(dir)]);
   if (n) {
@@ -2033,11 +2045,15 @@ function openQuick() {
 
 function filterQuick(q) {
   const titles = st.book.titles || {};
+  const qt = q.trim();
   let items;
-  if (!q.trim()) {
+  if (!qt) {
     const open = st.tabs.map((t) => t.doc && t.doc.rel).filter(Boolean);
     const rest = (st.book.summary.order || []).filter((r) => !open.includes(r));
     items = [...open, ...rest].slice(0, 80).map((rel) => ({ rel }));
+  } else if (window.SearchCore && window.SearchCore.isPathGlob(qt)) {
+    const match = window.SearchCore.compilePathPattern(qt);
+    items = match ? st.book.files.filter((rel) => match(rel)).slice(0, 80).map((rel) => ({ rel })) : [];
   } else {
     const scored = [];
     for (const rel of st.book.files) {
@@ -2055,7 +2071,7 @@ function filterQuick(q) {
 
 function renderQuick() {
   const titles = st.book.titles || {};
-  const icon = { md: '📄', image: '🖼', pdf: '📕' };
+  const icon = { md: '📄', image: '🖼', pdf: '📕', text: '📃' };
   $('#qoList').innerHTML = qo.items.length
     ? qo.items.map((it, i) => `<div class="qi${i === qo.sel ? ' on' : ''}" data-i="${i}"><span class="t">${icon[C.fileKind(it.rel)] || ''} ${esc(titles[it.rel] || C.baseName(it.rel))}</span><span class="p">${esc(it.rel)}</span></div>`).join('')
     : '<div class="none">找不到符合的檔案</div>';
